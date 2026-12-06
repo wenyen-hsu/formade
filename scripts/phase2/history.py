@@ -2634,6 +2634,9 @@ class HistoryDAG:
                 replay_node = copy.copy(node)
                 replay_node.params = dict(node.params)
                 for field in EDITABLE.get(node.op, ()):
+                    if node.op == "coil_revolution_pitch" and field == "height":
+                        replay_node.params.pop(field, None)
+                        continue
                     expression = overrides.get((nid, field), node.params.get(field))
                     if (nid, field) in overrides or (
                         isinstance(expression, str) and model_parameter_unit(field) is not None
@@ -2877,7 +2880,13 @@ class HistoryDAG:
                         self._node_memo.pop(nid, None)
                     else:
                         self._node_memo[nid] = (memo_key, self.safe.encode_native_solid(result), result.native_exact)
-                if node.op in PLANAR_SKETCH_OPS:
+                if node.op == "coil_revolution_pitch":
+                    defaults = DEFAULT_PARAMS[node.op]
+                    node.params["height"] = (
+                        replay_node.params.get("revolutions", defaults["revolutions"])
+                        * replay_node.params.get("pitch", defaults["pitch"])
+                    )
+                elif node.op in PLANAR_SKETCH_OPS:
                     replay_node.params.pop("_document_parameters", None)
                     node.params = replay_node.params
                     if nid in sync_sketch_ids:

@@ -4183,6 +4183,7 @@
         Object.assign(params, typed);
       }
       (node.editable || []).filter((key) => !schema[key]).forEach((key) => {
+        if (node.op === "coil_revolution_pitch" && key === "height") return;
         if (["sketch_extrude", "sketch_revolve"].includes(node.op) && ["region_ids", "result_mode"].includes(key)
             && !("region_ids" in node.params) && !("result_mode" in node.params)) return;
         if (key === "region_ids") {
@@ -4507,6 +4508,7 @@
               }
             }
             input.dataset.field = key;
+            if (node.op === "coil_revolution_pitch" && key === "height") input.readOnly = true;
             if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
             label.appendChild(input);
             fields.appendChild(label);

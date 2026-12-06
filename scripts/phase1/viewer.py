@@ -452,6 +452,18 @@ def _document_content_digest(document: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _replay_digest_without_derived_coil_height(document: dict) -> str:
+    document = copy.deepcopy(document)
+    owners = [document, *document["components"]]
+    if "kinematics" in document:
+        owners.extend(document["kinematics"]["sources"])
+    for owner in owners:
+        for node in owner["history"]:
+            if node["op"] == "coil_revolution_pitch":
+                node["params"].pop("height", None)
+    return _document_content_digest(document)
+
+
 def _encode_document(document: dict) -> tuple[dict, bytes]:
     document = copy.deepcopy(document)
     undo_redo_size = len(
@@ -3946,7 +3958,11 @@ class Session:
             normalized_document["link_source_id"] = source_id
         if "compatibility" in document:
             normalized_document["compatibility"] = copy.deepcopy(document["compatibility"])
-        if _document_content_digest(normalized_document) != source_digest:
+        replay_changed_document = _document_content_digest(normalized_document) != source_digest
+        if replay_changed_document and (
+            _replay_digest_without_derived_coil_height(normalized_document)
+            != _replay_digest_without_derived_coil_height(document)
+        ):
             raise DocumentError(
                 "unsupported_fields",
                 "document contains persisted fields that cannot be preserved by this version",
@@ -3980,7 +3996,7 @@ class Session:
         proposed._validated_document_digest = current_document["integrity"]["digest"]
         if recovered:
             state = "recovered"
-        elif version < DOCUMENT_VERSION:
+        elif version < DOCUMENT_VERSION or replay_changed_document:
             state = "migrated"
         else:
             state = "verified"

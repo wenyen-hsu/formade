@@ -633,6 +633,26 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.close(metrics["height"], 20)
         self.coil_acceptance("coil_revolution_pitch", revolutions=3.8, pitch=5, height=19)
 
+    def test_revolution_pitch_saves_derived_path_height(self):
+        ident = self.create("coil_revolution_pitch", revolutions=3.8, pitch=5, height=20)
+        expected = {"revolutions": 3.8, "pitch": 5, "height": 19}
+        self.assertEqual({key: self.session.dag.nodes[ident].params[key] for key in expected}, expected)
+        self.roundtrip()
+
+        saved = json.loads(self.backup.read_bytes())
+        self.assertEqual({key: saved["history"][-1]["params"][key] for key in expected}, expected)
+        saved["history"][-1]["params"]["height"] = 20
+        legacy, _ = viewer._encode_document(saved)
+        reopened = Session(document_backup_path=Path(self.directory.name) / "legacy.json")
+        reopened.load_document(legacy)
+        restored = json.loads(reopened.save_document_to_backup())
+        self.assertEqual({key: restored["history"][-1]["params"][key] for key in expected}, expected)
+        legacy["name"] += " "
+        incompatible, _ = viewer._encode_document(legacy)
+        with self.assertRaises(viewer.DocumentError) as result:
+            reopened.load_document(incompatible)
+        self.assertEqual(result.exception.code, "unsupported_fields")
+
     def test_coil_height_pitch(self):
         ident, metrics = self.coil_acceptance("coil_height_pitch", height=20, pitch=5)
         self.assertEqual(self.session.dag.nodes[ident].params["height"], 20)
