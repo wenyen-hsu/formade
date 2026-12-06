@@ -45,7 +45,7 @@ test("patch captures a native edge with its own continuity and support body", ()
   assert.throws(() => panel.selectionValue(spec, state("n3", "solid"), second, "g0"), /Select a native surface edge/);
 });
 
-function mockWorkbench() {
+function mockWorkbench(extraSchemas = {}) {
   class Element {
     constructor(tag) {
       this.tagName = tag;
@@ -86,10 +86,42 @@ function mockWorkbench() {
       sphere: { label: { en: "Sphere", "zh-TW": "球體" }, params: {
         radius: { type: "number", default: 5, exclusiveMinimum: 0, label: { en: "Radius", "zh-TW": "半徑" } },
       } },
+      ...extraSchemas,
     } }) }),
   };
   return { root, host, listeners, setLocale(value) { locale = value; } };
 }
+
+test("Revolution & Pitch renders a read-only rise and submits only its drivers", async () => {
+  const number = (value, readOnly = false) => ({
+    type: "number", default: value, exclusiveMinimum: 0, label: { en: "Number", "zh-TW": "數值" }, readOnly,
+  });
+  const { root, host, listeners } = mockWorkbench({
+    coil_revolution_pitch: {
+      label: { en: "Coil: Revolution & Pitch", "zh-TW": "線圈：圈數與螺距" },
+      params: { revolutions: number(4), height: number(20, true), pitch: number(5) },
+    },
+  });
+  await panel.mount(root);
+  const [, pickerLabel, form] = host.children;
+  const picker = pickerLabel.children[1];
+  picker.value = "coil_revolution_pitch";
+  picker.listeners.change();
+  const [turns, height, pitch] = form.children[0].children.map((label) => label.children[1]);
+  assert.equal(height.readOnly, true);
+  turns.value = "3.8";
+  turns.listeners.input();
+  assert.equal(height.value, "19");
+  pitch.value = "10";
+  pitch.listeners.input();
+  assert.equal(height.value, "38");
+  pitch.value = "5";
+  pitch.listeners.input();
+  let command;
+  listeners["native-brep:apply"] = ({ detail }) => { command = detail; detail.resolve(); };
+  await form.listeners.submit({ preventDefault() {} });
+  assert.deepEqual(command.args, { revolutions: 3.8, pitch: 5 });
+});
 
 test("generic native panel renders fetched schemas, localizes without resetting inputs, and submits/error-handles", async () => {
   const { root, host, listeners, setLocale } = mockWorkbench();
