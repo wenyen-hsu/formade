@@ -452,15 +452,16 @@ def _document_content_digest(document: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _replay_digest_without_derived_coil_height(document: dict) -> str:
+def _replay_digest_without_derived_coil_fields(document: dict) -> str:
     document = copy.deepcopy(document)
     owners = [document, *document["components"]]
     if "kinematics" in document:
         owners.extend(document["kinematics"]["sources"])
     for owner in owners:
         for node in owner["history"]:
-            if node["op"] == "coil_revolution_pitch":
-                node["params"].pop("height", None)
+            derived = _hist.COIL_DERIVED_FIELD.get(node["op"])
+            if derived:
+                node["params"].pop(derived, None)
     return _document_content_digest(document)
 
 
@@ -3960,8 +3961,8 @@ class Session:
             normalized_document["compatibility"] = copy.deepcopy(document["compatibility"])
         replay_changed_document = _document_content_digest(normalized_document) != source_digest
         if replay_changed_document and (
-            _replay_digest_without_derived_coil_height(normalized_document)
-            != _replay_digest_without_derived_coil_height(document)
+            _replay_digest_without_derived_coil_fields(normalized_document)
+            != _replay_digest_without_derived_coil_fields(document)
         ):
             raise DocumentError(
                 "unsupported_fields",

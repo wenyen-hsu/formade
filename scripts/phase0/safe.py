@@ -86,11 +86,30 @@ class StepExportError(ValueError):
 def encode_native_solid(body: Solid) -> bytes:
     from OCP.BinTools import BinTools
 
+    from OCP.TopoDS import TopoDS_Shape
+
     if body.backend != "occt":
         raise KernelAssertError("native cache requires an OCCT body")
     stream = io.BytesIO()
     BinTools.Write_s(body.raw, stream)
-    return stream.getvalue()
+    # The first write depends on how the body got here, not only on its geometry: OCCT rebuilds each
+    # surface frame when it reads a shape, which can flip the sign of a zero (seen on hole and revolve
+    # faces), and meshing marks sub-shapes as checked. Writing a re-read copy with those marks cleared
+    # gives the same bytes for a body that was just modeled and for it after its document is reopened.
+    reread = TopoDS_Shape()
+    BinTools.Read_s(reread, io.BytesIO(stream.getvalue()))
+    if reread.IsNull():
+        raise KernelAssertError("native body could not be re-read for caching")
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    parts = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(reread, parts)
+    for index in range(1, parts.Extent() + 1):
+        parts.FindKey(index).Checked(False)
+    stable = io.BytesIO()
+    BinTools.Write_s(reread, stable)
+    return stable.getvalue()
 
 
 def decode_native_solid(data: bytes) -> Solid:

@@ -220,18 +220,23 @@
             });
           }
         }
-        if (picker.value === "coil_revolution_pitch") {
-          const drivers = ["revolutions", "pitch"].map((name) => inputs.get(name));
-          const height = inputs.get("height").input;
-          const updateHeight = () => {
+        const coilDerived = {
+          coil_revolution_height: ["pitch", ["height", "revolutions"], (height, turns) => height / turns],
+          coil_revolution_pitch: ["height", ["revolutions", "pitch"], (turns, pitch) => turns * pitch],
+          coil_height_pitch: ["revolutions", ["height", "pitch"], (height, pitch) => height / pitch],
+        }[picker.value];
+        if (coilDerived) {
+          const [resultName, driverNames, derive] = coilDerived;
+          const drivers = driverNames.map((name) => inputs.get(name));
+          const result = inputs.get(resultName).input;
+          const updateResult = () => {
             try {
-              const [turns, pitch] = drivers.map(({ spec, input }) => parseValue(spec, input));
-              const rise = turns * pitch;
-              height.value = Number.isFinite(rise) ? String(rise) : "";
-            } catch (_) { height.value = ""; }
+              const value = derive(...drivers.map(({ spec, input }) => parseValue(spec, input)));
+              result.value = Number.isFinite(value) ? String(value) : "";
+            } catch (_) { result.value = ""; }
           };
-          drivers.forEach(({ input }) => input.addEventListener("input", updateHeight));
-          updateHeight();
+          drivers.forEach(({ input }) => input.addEventListener("input", updateResult));
+          updateResult();
         }
         localize();
       }
