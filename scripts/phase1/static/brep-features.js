@@ -171,6 +171,7 @@
           else if (["number", "integer"].includes(spec.type)) {
             input.type = "number";
             input.step = spec.type === "integer" ? "1" : "any";
+            if (spec.readOnly) input.readOnly = true;
           }
           input.value = spec.optional ? "" : typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
           input.checked = spec.default === true;
@@ -219,6 +220,24 @@
             });
           }
         }
+        const coilDerived = {
+          coil_revolution_height: ["pitch", ["height", "revolutions"], (height, turns) => height / turns],
+          coil_revolution_pitch: ["height", ["revolutions", "pitch"], (turns, pitch) => turns * pitch],
+          coil_height_pitch: ["revolutions", ["height", "pitch"], (height, pitch) => height / pitch],
+        }[picker.value];
+        if (coilDerived) {
+          const [resultName, driverNames, derive] = coilDerived;
+          const drivers = driverNames.map((name) => inputs.get(name));
+          const result = inputs.get(resultName).input;
+          const updateResult = () => {
+            try {
+              const value = derive(...drivers.map(({ spec, input }) => parseValue(spec, input)));
+              result.value = Number.isFinite(value) ? String(value) : "";
+            } catch (_) { result.value = ""; }
+          };
+          drivers.forEach(({ input }) => input.addEventListener("input", updateResult));
+          updateResult();
+        }
         localize();
       }
       picker.addEventListener("change", renderFields);
@@ -228,7 +247,8 @@
         busy = true;
         apply.disabled = picker.disabled = true;
         try {
-          const args = Object.fromEntries([...inputs].map(([name, { spec, input }]) => [name, parseValue(spec, input)]));
+          const args = Object.fromEntries([...inputs].filter(([, { spec }]) => !spec.readOnly)
+            .map(([name, { spec, input }]) => [name, parseValue(spec, input)]));
           await new Promise((resolve, reject) => root.dispatchEvent(new root.CustomEvent("native-brep:apply", {
             detail: { op: picker.value, args, resolve, reject },
           })));

@@ -615,7 +615,8 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             exp.Next()
         self.assertEqual(len(caps), 2)
         self.close(max(caps) - min(caps), metrics["height"])
-        self.rejected(lambda: self.session.apply(op, {"pitch": 0}))
+        driver = "height" if op == "coil_revolution_height" else "pitch"
+        self.rejected(lambda: self.session.apply(op, {driver: 0}))
         self.roundtrip()
         return ident, metrics
 
@@ -632,6 +633,69 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.assertEqual(self.session.dag.nodes[ident].params["pitch"], 5)
         self.close(metrics["height"], 20)
         self.coil_acceptance("coil_revolution_pitch", revolutions=3.8, pitch=5, height=19)
+
+    def test_revolution_pitch_saves_derived_path_height(self):
+        ident = self.create("coil_revolution_pitch", revolutions=3.8, pitch=5, height=20)
+        expected = {"revolutions": 3.8, "pitch": 5, "height": 19}
+        self.assertEqual({key: self.session.dag.nodes[ident].params[key] for key in expected}, expected)
+        self.roundtrip()
+
+        saved = json.loads(self.backup.read_bytes())
+        self.assertEqual({key: saved["history"][-1]["params"][key] for key in expected}, expected)
+        saved["history"][-1]["params"]["height"] = 20
+        legacy, _ = viewer._encode_document(saved)
+        reopened = Session(document_backup_path=Path(self.directory.name) / "legacy.json")
+        reopened.load_document(legacy)
+        restored = json.loads(reopened.save_document_to_backup())
+        self.assertEqual({key: restored["history"][-1]["params"][key] for key in expected}, expected)
+        legacy["name"] += " "
+        incompatible, _ = viewer._encode_document(legacy)
+        with self.assertRaises(viewer.DocumentError) as result:
+            reopened.load_document(incompatible)
+        self.assertEqual(result.exception.code, "unsupported_fields")
+
+    def test_hole_document_saves_identical_bytes_after_reopen(self):
+        plate = self.session.apply("box", {"length": 20, "width": 20, "height": 10})
+        top = next(face["id"] for face in plate["face_frames"] if face["normal"][2] > .999)
+        self.session.select("face", top, plate["active_body_id"], [10, 10, 10])
+        result = self.session.apply("hole", {"diameter": 4, "depth": 10, "style": "countersink",
+                                             "countersink_diameter": 8, "countersink_angle": 90})
+        self.assertTrue(result["ok"], result.get("error"))
+        saved = self.session.save_document_to_backup()
+        for cycle in range(2):
+            reopened = Session(document_backup_path=Path(self.directory.name) / f"reopen-{cycle}.json")
+            reopened.load_document(json.loads(saved))
+            self.assertEqual(reopened.wait_for_geometry_verification()["status"], "verified")
+            reopened.payload()
+            self.assertEqual(reopened.save_document_to_backup(), saved)
+
+    def test_every_coil_mode_saves_its_derived_value(self):
+        conflicting = {"revolutions": 3, "height": 20, "pitch": 5}
+        cases = {
+            "coil_revolution_height": ("pitch", 20 / 3),
+            "coil_revolution_pitch": ("height", 15),
+            "coil_height_pitch": ("revolutions", 4),
+        }
+        for op, (derived, value) in cases.items():
+            with self.subTest(op=op):
+                ident = self.create(op, **conflicting)
+                stored = self.session.dag.nodes[ident].params
+                expected = {**conflicting, derived: value}
+                for key, wanted in expected.items():
+                    self.close(stored[key], wanted)
+                metrics = self.session.dag.safe.native_path_metrics(op, stored)
+                for key, wanted in expected.items():
+                    self.close(metrics[key], wanted)
+                self.roundtrip()
+                saved = json.loads(self.backup.read_bytes())
+                self.close(saved["history"][-1]["params"][derived], value)
+                # A save from before the fix kept the stale third value; opening it corrects it.
+                saved["history"][-1]["params"][derived] = conflicting[derived]
+                legacy, _ = viewer._encode_document(saved)
+                reopened = Session(document_backup_path=Path(self.directory.name) / f"legacy-{op}.json")
+                reopened.load_document(legacy)
+                restored = json.loads(reopened.save_document_to_backup())
+                self.close(restored["history"][-1]["params"][derived], value)
 
     def test_coil_height_pitch(self):
         ident, metrics = self.coil_acceptance("coil_height_pitch", height=20, pitch=5)

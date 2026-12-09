@@ -4160,6 +4160,11 @@
       return text;
     }
 
+    // Each helical coil mode stores one value that results from its two drivers.
+    const COIL_DERIVED_FIELD = {
+      coil_revolution_height: "pitch", coil_revolution_pitch: "height", coil_height_pitch: "revolutions",
+    };
+
     function collectParams(li, node) {
       const params = {};
       let valid = true;
@@ -4183,6 +4188,7 @@
         Object.assign(params, typed);
       }
       (node.editable || []).filter((key) => !schema[key]).forEach((key) => {
+        if (COIL_DERIVED_FIELD[node.op] === key) return;
         if (["sketch_extrude", "sketch_revolve"].includes(node.op) && ["region_ids", "result_mode"].includes(key)
             && !("region_ids" in node.params) && !("result_mode" in node.params)) return;
         if (key === "region_ids") {
@@ -4507,6 +4513,7 @@
               }
             }
             input.dataset.field = key;
+            if (COIL_DERIVED_FIELD[node.op] === key) input.readOnly = true;
             if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
             label.appendChild(input);
             fields.appendChild(label);
