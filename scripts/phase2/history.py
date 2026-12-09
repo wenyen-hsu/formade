@@ -523,6 +523,23 @@ def _num(params: dict, key: str, default, env: dict[str, float]) -> float:
 def _int(params: dict, key: str, default, env: dict[str, float]) -> int:
     return int(_resolve_field(params, key, default, env, as_int=True))
 
+# Each helical coil mode has two drivers; the third value is a result of them, never an input.
+COIL_DERIVED_FIELD = {
+    "coil_revolution_height": "pitch",
+    "coil_revolution_pitch": "height",
+    "coil_height_pitch": "revolutions",
+}
+
+
+def coil_derived_value(op: str, params: dict[str, Any], defaults: dict[str, Any]) -> float:
+    turns, height, pitch = (params.get(key, defaults[key]) for key in ("revolutions", "height", "pitch"))
+    if op == "coil_revolution_height":
+        return height / turns
+    if op == "coil_revolution_pitch":
+        return turns * pitch
+    return height / pitch
+
+
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
     "cylinder": {"origin": [0.0, 0.0, 0.0], "radius": 5.0, "height": 10.0},
@@ -2634,7 +2651,7 @@ class HistoryDAG:
                 replay_node = copy.copy(node)
                 replay_node.params = dict(node.params)
                 for field in EDITABLE.get(node.op, ()):
-                    if node.op == "coil_revolution_pitch" and field == "height":
+                    if COIL_DERIVED_FIELD.get(node.op) == field:
                         replay_node.params.pop(field, None)
                         continue
                     expression = overrides.get((nid, field), node.params.get(field))
@@ -2880,12 +2897,9 @@ class HistoryDAG:
                         self._node_memo.pop(nid, None)
                     else:
                         self._node_memo[nid] = (memo_key, self.safe.encode_native_solid(result), result.native_exact)
-                if node.op == "coil_revolution_pitch":
-                    defaults = DEFAULT_PARAMS[node.op]
-                    node.params["height"] = (
-                        replay_node.params.get("revolutions", defaults["revolutions"])
-                        * replay_node.params.get("pitch", defaults["pitch"])
-                    )
+                if node.op in COIL_DERIVED_FIELD:
+                    node.params[COIL_DERIVED_FIELD[node.op]] = coil_derived_value(
+                        node.op, replay_node.params, DEFAULT_PARAMS[node.op])
                 elif node.op in PLANAR_SKETCH_OPS:
                     replay_node.params.pop("_document_parameters", None)
                     node.params = replay_node.params

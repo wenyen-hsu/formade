@@ -143,7 +143,9 @@ for _name, _en, _zh in [("coil_revolution_height", "Coil: Revolution & Height", 
                          ("coil_revolution_pitch", "Coil: Revolution & Pitch", "線圈：圈數與螺距"),
                          ("coil_height_pitch", "Coil: Height & Pitch", "線圈：高度與螺距")]:
     PATH_SCHEMAS[_name] = (_en, _zh, copy.deepcopy(COIL_PARAMS))
-PATH_SCHEMAS["coil_revolution_pitch"][2]["height"]["readOnly"] = True
+for _name, _derived in [("coil_revolution_height", "pitch"), ("coil_revolution_pitch", "height"),
+                        ("coil_height_pitch", "revolutions")]:
+    PATH_SCHEMAS[_name][2][_derived]["readOnly"] = True
 PATH_SCHEMAS["coil_spiral"] = ("Planar Spiral", "平面螺線", {
     **copy.deepcopy(COIL_PARAMS), "wire_radius": field("number", .4, "Wire radius", "線材半徑", **POSITIVE),
     "revolutions": field("number", 3, "Revolutions", "圈數", **POSITIVE),
