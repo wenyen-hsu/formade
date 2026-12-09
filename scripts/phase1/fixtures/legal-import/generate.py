@@ -13,6 +13,9 @@ from ezdxf.render import MeshBuilder
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.IGESControl import IGESControl_Writer
+from OCP.TCollection import TCollection_HAsciiString
+from OCP.TopAbs import TopAbs_SOLID
+from OCP.TopExp import TopExp_Explorer
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +30,10 @@ NORMALS = ((0, 0, -1), (0, 0, 1), (0, -1, 0), (0, 1, 0), (-1, 0, 0), (1, 0, 0))
 def iges(name, shape):
     writer = IGESControl_Writer("MM", 1)
     assert writer.AddShape(shape)
+    # Keep the local account name out of the committed header.
+    header = writer.Model().GlobalSection()
+    header.SetAuthorName(TCollection_HAsciiString("generator"))
+    writer.Model().SetGlobalSection(header)
     assert writer.Write(str(HERE / name))
 
 
@@ -76,7 +83,12 @@ def supplemental():
     head_axis = gp_Ax2(gp_Pnt(0, 0, 20), gp_Dir(0, 0, 1))
     shaft = BRepPrimAPI_MakeCylinder(3, 20).Shape()
     head = BRepPrimAPI_MakeCylinder(head_axis, 5, 4).Shape()
-    iges("mock-M6x20-fastener.igs", BRepAlgoAPI_Fuse(shaft, head).Shape())
+    # The fuse result is a compound; the IGES reader accepts one solid as the root.
+    solids = TopExp_Explorer(BRepAlgoAPI_Fuse(shaft, head).Shape(), TopAbs_SOLID)
+    fastener = solids.Current()
+    solids.Next()
+    assert not solids.More()
+    iges("mock-M6x20-fastener.igs", fastener)
     iges("mock-SUP-PLATE-001.igs", BRepPrimAPI_MakeBox(30, 20, 3).Shape())
 
 

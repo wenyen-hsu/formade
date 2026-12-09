@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import sys
@@ -34,6 +35,8 @@ FORMATS = {
     "rhino-open.3dm": "d3f90f9b9a9f7635b9ee208b33f6e9f2db0a6ec28ca992f5cc6ce4c01b044f6c",
     "sat-open.sat": "eb294e79fa8238108c9e2d620403232cd79f97046c4e75f75d6f1466bcaa9708",
     "fbx-open.fbx": "db59d0acc55ee782b67efd2228aa052c5bd592c0c0a27b17da15b21c4432c18a",
+    "mock-M6x20-fastener.igs": "bb7b3376fe736965e67b9948fda50c3008aed52c2ae9b87adde054f229ff2daa",
+    "mock-SUP-PLATE-001.igs": "86c0aa360b74041151f224b9ea41773b5eb00799f2a221526a3597e3f4531eb0",
 }
 RHINO_MESH_FIXTURE = (
     "rhino-mesh-reject.3dm",
@@ -121,6 +124,15 @@ class ExchangeOpenTests(unittest.TestCase):
 
     def test_iges(self):
         self.check_solid("iges-open.igs")
+
+    def test_catalog_sample_iges_files_open_as_one_exact_solid(self):
+        for filename, volume in (("mock-M6x20-fastener.igs", 280 * math.pi),
+                                 ("mock-SUP-PLATE-001.igs", 1800)):
+            with self.subTest(filename):
+                payload = self.check_file(filename)
+                body, = payload["bodies"]
+                self.assertIs(body["native_exact"], True)
+                self.assertAlmostEqual(payload["volume"], volume, places=6)
 
     def test_imported_solid_keeps_parameter_hole_body_aspects_and_native_step_replay(self):
         self.check_file("iges-open.igs")
