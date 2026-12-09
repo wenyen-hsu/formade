@@ -8,7 +8,7 @@ The goal of this project is to build open-source 3D modeling software that is ea
 
 ## Ecosystem impact
 
-This repository is a local, readable solid modeler for people who do not want a closed CAD account. Geometry that usd-brep 1.0.0 can do stays on that kernel in `scripts/phase0/safe.py`. Operations it cannot do correctly go through OCCT (`import OCP`, package `cadquery-ocp`). The browser page in `scripts/phase1/viewer.py` builds solids only through that wrapper.
+This repository is a local, readable solid modeler for people who do not want a closed CAD account. Geometry that usd-brep 1.0.0 can do stays on that kernel in `scripts/phase0/safe.py`. Operations it cannot do correctly go through OCCT (`import OCP`, package `cadquery-ocp-novtk`). The browser page in `scripts/phase1/viewer.py` builds solids only through that wrapper.
 
 What that adds to the open modeling stack:
 

@@ -29,10 +29,10 @@ Python 3.12。下面兩行曾在 Python 3.12.3 上執行過：
 
 ```bash
 python3 -m pip install -r requirements.txt
-python3 -m pip install 'cadquery-ocp==7.8.1.1.post1'
+python3 -m pip install 'cadquery-ocp-novtk==7.9.3.1.1' 'ezdxf==1.4.3'
 ```
 
-`requirements.txt` 釘住 `usd-brep==1.0.0`、`pin==4.1.0` 與 `usd-core==26.8`。旋轉、布林、倒圓，以及 STEP／STL 匯出會 `import OCP`。該檔沒有釘這個綁定。下面的檢查用的是 `cadquery-ocp`。
+`requirements.txt` 釘住 `usd-brep==1.0.0`、`pin==4.1.0` 與 `usd-core==26.8`。旋轉、布林、倒圓，以及 STEP／STL 匯出會 `import OCP`。該檔沒有釘這個綁定。下面的檢查用的是 `cadquery-ocp-novtk`。STEP 與 DXF 匯出另外會 `import ezdxf`。
 
 ## 快速開始
 
