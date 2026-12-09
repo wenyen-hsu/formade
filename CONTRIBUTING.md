@@ -12,10 +12,10 @@ Python 3.12. The `usd-brep` wheel used here is `cp312`.
 
 ```bash
 python3 -m pip install -r requirements.txt
-python3 -m pip install 'cadquery-ocp==7.8.1.1.post1'
+python3 -m pip install 'cadquery-ocp-novtk==7.9.3.1.1' 'ezdxf==1.4.3'
 ```
 
-`requirements.txt` pins `usd-brep==1.0.0`, `pin==4.1.0`, and `usd-core==26.8`. It does not pin the OCCT bindings. Revolve, booleans, fillets, and STEP/STL export import `OCP`, which `cadquery-ocp` provides. Both commands were run on Python 3.12.3 before the checks below were treated as the gate.
+`requirements.txt` pins `usd-brep==1.0.0`, `pin==4.1.0`, and `usd-core==26.8`. It does not pin the OCCT bindings. Revolve, booleans, fillets, and STEP/STL export import `OCP`, which `cadquery-ocp-novtk` provides; STEP and DXF export also import `ezdxf`. CI runs both commands on Python 3.12 before the checks below.
 
 ## Tests
 

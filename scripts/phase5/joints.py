@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Phase 5 joint-driven motion.
+"""Phase 5 owner joint API backed by the forest kinematics engine.
 
-UsdPhysics prims are the file truth. Pinocchio open-chain FK writes
-component Xforms. Solids still come from scripts/phase0/safe.py.
-
-Drive sweeps a generalized coordinate (Fusion Drive Joint), not a
-PhysX spring. Closed loops are refused (open-chain only). No contact,
-collision response, or FEA.
+The owner facade preserves legacy joint, drive, snapshot, and USD
+interfaces while kinematics.Assembly owns mutable joint and FK state.
+Solids still come from scripts/phase0/safe.py.
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import importlib.util
 import math
+import os
+import sys
+import weakref
+from functools import wraps
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -35,6 +38,7 @@ JOINT_KINDS = (
     "planar",
 )
 DEG = math.pi / 180.0
+MAX_DRIVE_STEPS = 100
 FUSION_NAME = {
     "fixed": "Rigid",
     "revolute": "Revolute",
@@ -45,9 +49,197 @@ FUSION_NAME = {
     "planar": "Planar",
 }
 
+_OWNER_STAGE_VIEW_ATTRIBUTE = "_owner_assembly_stage_view"
+_OWNER_STAGE_KEEPALIVE_ATTRIBUTE = "_owner_assembly_stage_keepalive"
+_OWNER_STAGE_OWNER_REFS_ATTRIBUTE = "_owner_assembly_owner_refs"
+_STAGE_PRIM_RESULT_METHODS = (
+    "GetPrimAtPath",
+    "GetDefaultPrim",
+    "GetPseudoRoot",
+    "DefinePrim",
+    "OverridePrim",
+    "CreateClassPrim",
+    "GetPrototypes",
+    "Traverse",
+    "TraverseAll",
+)
+_PRIM_NAVIGATION_METHODS = (
+    "GetParent",
+    "GetChild",
+    "GetChildren",
+    "GetAllChildren",
+    "GetFilteredChildren",
+    "GetNextSibling",
+    "GetFilteredNextSibling",
+    "GetPrototype",
+    "GetPrimInPrototype",
+    "GetInstances",
+    "GetPrim",
+)
+_STAGE_WRAPPER_ATTRIBUTE = "_owner_assembly_stage_wrapper"
+_STAGE_ROOT_LAYER_WRAPPER_ATTRIBUTE = "_owner_assembly_root_layer_wrapper"
+_PRIM_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_wrapper"
+_PRIM_RANGE_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_range_wrapper"
+_PRIM_ITERATOR_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_iterator_wrapper"
+
+
+def _attach_owner_stage(value, stage):
+    if isinstance(value, Usd.Prim):
+        if value:
+            value._owner_assembly_stage_keepalive = stage
+    elif isinstance(value, Usd.PrimRange):
+        value._owner_assembly_stage_keepalive = stage
+    elif isinstance(value, (list, tuple)):
+        for prim in value:
+            _attach_owner_stage(prim, stage)
+    return value
+
+
+def _wrap_stage_prim_result(original):
+    @wraps(original)
+    def wrapped(stage, *args, **kwargs):
+        result = original(stage, *args, **kwargs)
+        if getattr(stage, _OWNER_STAGE_VIEW_ATTRIBUTE, False):
+            return _attach_owner_stage(result, stage)
+        return result
+
+    setattr(wrapped, _STAGE_WRAPPER_ATTRIBUTE, True)
+    return wrapped
+
+
+def _wrap_stage_root_layer_result(original):
+    @wraps(original)
+    def wrapped(stage, *args, **kwargs):
+        layer = original(stage, *args, **kwargs)
+        if not getattr(stage, _OWNER_STAGE_VIEW_ATTRIBUTE, False):
+            return layer
+        # FindOrOpen owns the same native layer without leasing its Stage.
+        owning_layer = _find_owner_root_layer(layer)
+        if not isinstance(owning_layer, Sdf.Layer) or owning_layer != layer:
+            raise JointError("owner USD view root layer could not be acquired as the same native layer")
+        owner_refs = []
+        seen_owners = set()
+        for reference in getattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, ()):
+            owner = reference()
+            if owner is None:
+                continue
+            owner_refs.append(reference)
+            if id(owner) not in seen_owners:
+                owner._register_owner_stage_layer(owning_layer)
+                seen_owners.add(id(owner))
+        setattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, owner_refs)
+        return owning_layer
+
+    setattr(wrapped, _STAGE_ROOT_LAYER_WRAPPER_ATTRIBUTE, True)
+    return wrapped
+
+
+def _find_owner_root_layer(layer):
+    return Sdf.Layer.FindOrOpen(layer.identifier)
+
+
+def _wrap_prim_navigation_result(original):
+    @wraps(original)
+    def wrapped(prim, *args, **kwargs):
+        result = original(prim, *args, **kwargs)
+        stage = getattr(prim, _OWNER_STAGE_KEEPALIVE_ATTRIBUTE, None)
+        if stage is not None:
+            return _attach_owner_stage(result, stage)
+        return result
+
+    setattr(wrapped, _PRIM_WRAPPER_ATTRIBUTE, True)
+    return wrapped
+
+
+def _wrap_prim_iterator(iterator_type):
+    original = iterator_type.__next__
+    if getattr(original, _PRIM_ITERATOR_WRAPPER_ATTRIBUTE, False):
+        return
+
+    @wraps(original)
+    def next_prim(iterator):
+        prim = original(iterator)
+        stage = getattr(iterator, _OWNER_STAGE_KEEPALIVE_ATTRIBUTE, None)
+        if stage is not None:
+            _attach_owner_stage(prim, stage)
+        return prim
+
+    setattr(next_prim, _PRIM_ITERATOR_WRAPPER_ATTRIBUTE, True)
+    iterator_type.__next__ = next_prim
+
+
+def _install_stage_prim_result_wrappers():
+    original_root_layer = Usd.Stage.GetRootLayer
+    if not getattr(original_root_layer, _STAGE_ROOT_LAYER_WRAPPER_ATTRIBUTE, False):
+        Usd.Stage.GetRootLayer = _wrap_stage_root_layer_result(original_root_layer)
+
+    for method_name in _STAGE_PRIM_RESULT_METHODS:
+        original = getattr(Usd.Stage, method_name, None)
+        if original is not None and not getattr(original, _STAGE_WRAPPER_ATTRIBUTE, False):
+            setattr(Usd.Stage, method_name, _wrap_stage_prim_result(original))
+
+    for method_name in _PRIM_NAVIGATION_METHODS:
+        original = getattr(Usd.Prim, method_name, None)
+        if original is not None and not getattr(original, _PRIM_WRAPPER_ATTRIBUTE, False):
+            setattr(Usd.Prim, method_name, _wrap_prim_navigation_result(original))
+
+    original_iter = Usd.PrimRange.__iter__
+    if getattr(original_iter, _PRIM_RANGE_WRAPPER_ATTRIBUTE, False):
+        return
+
+    @wraps(original_iter)
+    def iter_prims(prim_range):
+        iterator = original_iter(prim_range)
+        stage = getattr(prim_range, _OWNER_STAGE_KEEPALIVE_ATTRIBUTE, None)
+        if stage is not None:
+            _wrap_prim_iterator(type(iterator))
+            iterator._owner_assembly_stage_keepalive = stage
+        return iterator
+
+    setattr(iter_prims, _PRIM_RANGE_WRAPPER_ATTRIBUTE, True)
+    Usd.PrimRange.__iter__ = iter_prims
+
+
+_install_stage_prim_result_wrappers()
+
 
 class JointError(RuntimeError):
     """Assembly graph or drive failed. Not a kernel assert."""
+
+
+def _transactional_mutation(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        if self._mutation_depth:
+            return method(self, *args, **kwargs)
+        state = self._capture_mutation_state()
+        self._mutation_depth += 1
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            self._restore_mutation_state(state)
+            raise
+        finally:
+            self._mutation_depth -= 1
+    return wrapped
+
+
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise JointError(f"{label} must be a number")
+    try:
+        result = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise JointError(f"{label} must be finite") from exc
+    if not math.isfinite(result):
+        raise JointError(f"{label} must be finite")
+    return result
+
+
+def _finite_vector(value, length: int, label: str) -> list[float]:
+    if not isinstance(value, (list, tuple, np.ndarray)) or len(value) != length:
+        raise JointError(f"{label} must contain {length} numbers")
+    return [_finite_number(item, label) for item in value]
 
 
 def _load_safe():
@@ -70,6 +262,13 @@ def _unit(v) -> np.ndarray:
     return a / n
 
 
+def _validate_exported_usd(path: Path) -> Usd.Stage:
+    stage = Usd.Stage.Open(str(path))
+    if stage is None:
+        raise JointError(f"USD stage failed validation: {path}")
+    return stage
+
+
 def _arbitrary_x(z: np.ndarray) -> np.ndarray:
     if abs(z[2]) < 0.9:
         return _unit((-z[1], z[0], 0.0))
@@ -82,6 +281,14 @@ def axis_frame(origin, axis) -> pin.SE3:
     y = np.cross(z, x)
     rot = np.column_stack((x, y, z))
     return pin.SE3(rot, np.array(origin, dtype=float))
+
+
+def _gf_quaternion(rotation: np.ndarray) -> Gf.Quatf:
+    coefficients = pin.Quaternion(np.asarray(rotation, dtype=float)).coeffs()
+    return Gf.Quatf(
+        float(coefficients[3]),
+        Gf.Vec3f(float(coefficients[0]), float(coefficients[1]), float(coefficients[2])),
+    )
 
 
 def se3_to_list(m: pin.SE3) -> list[list[float]]:
@@ -132,12 +339,21 @@ class Joint:
     ):
         if kind not in JOINT_KINDS:
             raise JointError(f"unknown joint kind {kind!r}")
+        origin = _finite_vector(origin, 3, "joint origin")
+        axis = _finite_vector(axis, 3, "joint axis")
+        axis_norm = float(np.linalg.norm(np.asarray(axis, dtype=float)))
+        if not math.isfinite(axis_norm) or axis_norm < 1e-12:
+            raise JointError("joint axis must be non-zero")
+        lower = None if lower is None else _finite_number(lower, "joint lower limit")
+        upper = None if upper is None else _finite_number(upper, "joint upper limit")
+        if lower is not None and upper is not None and lower > upper:
+            raise JointError("joint lower limit must not exceed upper limit")
         self.id = jid
         self.kind = kind
         self.parent = parent
         self.child = child
-        self.origin = tuple(float(c) for c in origin)
-        self.axis = tuple(float(c) for c in axis)
+        self.origin = tuple(origin)
+        self.axis = tuple(axis)
         self.lower = lower
         self.upper = upper
         if drive:
@@ -158,50 +374,8 @@ class Joint:
         self.nq = 0
 
 
-class Assembly:
-    """Open-chain assembly. UsdPhysics author + Pinocchio FK."""
-
-    def __init__(self, name: str = "assembly"):
-        self.name = name
-        self.parts: dict[str, Part] = {}
-        self.joints: dict[str, Joint] = {}
-        self.order: list[str] = []
-        self.root: str | None = None
-        self.model: pin.Model | None = None
-        self.data: pin.Data | None = None
-        self.q = np.zeros(0)
-        self.stage: Usd.Stage | None = None
-        self.backend = "pinocchio"
-        # Motion links: driven_q ≈ driver_q * ratio (+ optional offset). Open-chain only.
-        self.motion_links: list[dict[str, Any]] = []
-        self.last_drive_stopped: dict | None = None
-
-    def add_part(self, pid: str, body=None, mesh: dict | None = None, local_from_joint=None) -> Part:
-        if pid in self.parts:
-            raise JointError(f"duplicate part {pid}")
-        if mesh is None:
-            if body is None:
-                body = _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0)
-            mesh = _safe.tessellate(body)
-        part = Part(pid, mesh, local_from_joint)
-        self.parts[pid] = part
-        if self.root is None:
-            self.root = pid
-        return part
-
-    def add_joint(self, jid: str, kind: str, parent: str, child: str, **kwargs) -> Joint:
-        if jid in self.joints:
-            raise JointError(f"duplicate joint {jid}")
-        if parent not in self.parts or child not in self.parts:
-            raise JointError(f"joint {jid} references a missing part")
-        if parent == child:
-            raise JointError("joint cannot connect a part to itself")
-        if self._creates_cycle(parent, child):
-            raise JointError("open-chain only: joint would close a loop")
-        joint = Joint(jid, kind, parent, child, **kwargs)
-        self.joints[jid] = joint
-        self.order.append(jid)
-        return joint
+class _OwnerAssemblyProjection:
+    """Owner compatibility and USD projection methods over the forest facade."""
 
     def _parent_of(self, pid: str) -> str | None:
         for joint in self.joints.values():
@@ -224,577 +398,64 @@ class Assembly:
     def _children(self, pid: str) -> list[Joint]:
         return [self.joints[jid] for jid in self.order if self.joints[jid].parent == pid]
 
-    def build(self) -> None:
-        if not self.parts:
-            raise JointError("assembly has no parts")
-        self.model = pin.Model()
-        self.model.name = self.name
-        self.q = np.zeros(0)
-        frame_of = {self.root: 0}
-        stack = [self.root]
-        while stack:
-            pid = stack.pop()
-            parent_frame = frame_of[pid]
-            for joint in self._children(pid):
-                placement = axis_frame(joint.origin, joint.axis)
-                if pid != self.root:
-                    parent_world = self.parts[pid].xform
-                    placement = parent_world.inverse() * placement
-                jname = joint.id
-                if joint.kind == "fixed":
-                    jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname)
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    joint.nq = 0
-                elif joint.kind == "revolute":
-                    jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname)
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    joint.nq = 1
-                elif joint.kind == "prismatic":
-                    jid = self.model.addJoint(parent_frame, pin.JointModelPZ(), placement, jname)
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    joint.nq = 1
-                elif joint.kind == "cylindrical":
-                    jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname + "_rev")
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    sid = self.model.addJoint(jid, pin.JointModelPZ(), pin.SE3.Identity(), jname + "_slide")
-                    joint.slide_index = int(self.model.joints[sid].idx_q)
-                    joint.nq = 2
-                    jid = sid
-                elif joint.kind == "pin_slot":
-                    # Fusion Pin-Slot: rotate about one axis, slide about a
-                    # different (perpendicular) axis — not coaxial Cylindrical.
-                    # Frame Z = rotate; composed PX = slide in frame X.
-                    jid = self.model.addJoint(
-                        parent_frame, pin.JointModelRZ(), placement, jname + "_rev"
-                    )
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    sid = self.model.addJoint(
-                        jid, pin.JointModelPX(), pin.SE3.Identity(), jname + "_slide"
-                    )
-                    joint.slide_index = int(self.model.joints[sid].idx_q)
-                    joint.nq = 2
-                    jid = sid
-                elif joint.kind == "planar":
-                    # Fusion Planar: 2 translations in plane + 1 rotation about
-                    # plane normal. Pinocchio JointModelPlanar (x, y, theta).
-                    jid = self.model.addJoint(
-                        parent_frame, pin.JointModelPlanar(), placement, jname
-                    )
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    joint.slide_index = joint.q_index  # x
-                    joint.slide_y_index = joint.q_index + 1  # y
-                    # theta at q_index + 2; primary drive uses that via set_q
-                    joint.nq = 3
-                elif joint.kind == "spherical":
-                    jid = self.model.addJoint(parent_frame, pin.JointModelSpherical(), placement, jname)
-                    joint.q_index = int(self.model.joints[jid].idx_q)
-                    joint.nq = 4
-                else:
-                    raise JointError(f"unsupported kind {joint.kind}")
-                self.model.appendBodyToJoint(jid, pin.Inertia.Identity(), pin.SE3.Identity())
-                frame_of[joint.child] = jid
-                stack.append(joint.child)
-        self.data = self.model.createData()
-        self.q = pin.neutral(self.model)
-        for joint in self.joints.values():
-            if joint.kind == "fixed" and joint.q_index is not None:
-                self.q[joint.q_index] = 0.0
-        self.author_usd()
-        self.fk()
-
-    def fk(self) -> None:
-        if self.model is None or self.data is None:
-            self.build()
-            return
-        pin.forwardKinematics(self.model, self.data, self.q)
-        if self.root:
-            self.parts[self.root].xform = pin.SE3.Identity()
-        for joint in self.joints.values():
-            if joint.kind in ("cylindrical", "pin_slot"):
-                jid = self.model.getJointId(joint.id + "_slide")
-            else:
-                jid = self.model.getJointId(joint.id)
-            world_joint = self.data.oMi[jid]
-            self.parts[joint.child].xform = world_joint * self.parts[joint.child].local_from_joint
-        self._write_xforms()
-
-    def set_limits(self, jid: str, lower: float | None = None, upper: float | None = None) -> dict:
-        """Set Revolute (deg) / Slider (length) limits. Pass only the bounds to change."""
-        if jid not in self.joints:
-            raise JointError(f"unknown joint {jid!r}")
-        joint = self.joints[jid]
-        if joint.kind == "fixed":
-            raise JointError("rigid joint has no limits")
-        if lower is not None:
-            joint.lower = float(lower)
-        if upper is not None:
-            joint.upper = float(upper)
-        if (
-            joint.lower is not None
-            and joint.upper is not None
-            and float(joint.lower) > float(joint.upper)
-        ):
-            raise JointError(f"joint {jid} lower > upper")
-        if self.model is None or joint.kind == "spherical":
-            return self.snapshot() if self.model is not None else {
-                "id": jid,
-                "lower": joint.lower,
-                "upper": joint.upper,
-            }
-        cur = joint.target if not isinstance(joint.target, list) else 0.0
-        return self.set_q(jid, float(cur), apply_links=False)
-
-    def joint_limits(self, jid: str) -> tuple[float | None, float | None]:
-        joint = self.joints[jid]
-        return joint.lower, joint.upper
-
-    def clamp_drive_value(self, jid: str, value: float) -> tuple[float, bool]:
-        """Return (clamped_value, hit_limit). Units: deg for angular, length for prismatic."""
-        joint = self.joints[jid]
-        lo, hi = joint.lower, joint.upper
-        if lo is None and hi is None:
-            return float(value), False
-        v = float(value)
-        hit = False
-        if lo is not None and v < float(lo):
-            v = float(lo)
-            hit = True
-        if hi is not None and v > float(hi):
-            v = float(hi)
-            hit = True
-        return v, hit
-
-    def add_motion_link(
-        self,
-        driver: str,
-        driven: str,
-        ratio: float = 1.0,
-        *,
-        offset: float = 0.0,
-    ) -> dict:
-        """Link two open-chain joints: driven ≈ driver * ratio + offset.
-
-        Still no contact / closed loops — both joints must already be in the tree.
-        """
-        if driver not in self.joints or driven not in self.joints:
-            raise JointError("motion link needs existing driver and driven joints")
-        if driver == driven:
-            raise JointError("motion link cannot link a joint to itself")
-        if self.joints[driver].kind == "fixed" or self.joints[driven].kind == "fixed":
-            raise JointError("motion link cannot use a rigid joint")
-        if self.joints[driver].kind == "spherical" or self.joints[driven].kind == "spherical":
-            raise JointError("motion link does not support ball joints yet")
-        # Refuse a second driver for the same driven, or cycles driver↔driven.
-        for link in self.motion_links:
-            if link["driven"] == driven:
-                raise JointError(f"joint {driven!r} already has a motion link")
-            if link["driver"] == driven and link["driven"] == driver:
-                raise JointError("motion link would cycle")
-        self.motion_links.append(
-            {
-                "driver": driver,
-                "driven": driven,
-                "ratio": float(ratio),
-                "offset": float(offset),
-            }
-        )
-        return {"driver": driver, "driven": driven, "ratio": float(ratio), "offset": float(offset)}
-
-    def _apply_motion_links(self, source_jid: str, visiting: set[str] | None = None) -> None:
-        visiting = visiting or set()
-        if source_jid in visiting:
-            return
-        visiting.add(source_jid)
-        src = self.joints[source_jid]
-        if isinstance(src.target, list):
-            return
-        driver_val = float(src.target)
-        for link in self.motion_links:
-            if link["driver"] != source_jid:
-                continue
-            driven_id = link["driven"]
-            if driven_id in visiting:
-                continue
-            target = driver_val * float(link["ratio"]) + float(link["offset"])
-            self.set_q(driven_id, target, apply_links=False)
-            self._apply_motion_links(driven_id, visiting)
-
-    def set_q(
-        self,
-        jid: str,
-        value: float | None = None,
-        *,
-        slide: float | None = None,
-        slide_y: float | None = None,
-        rx: float | None = None,
-        ry: float | None = None,
-        rz: float | None = None,
-        rpy: Sequence[float] | None = None,
-        apply_links: bool = True,
-    ) -> dict:
-        if self.model is None:
-            self.build()
-        joint = self.joints[jid]
-        if joint.kind == "fixed":
-            raise JointError("rigid joint has no drive DOF")
-        if joint.kind in ("revolute", "cylindrical", "pin_slot"):
-            if value is None:
-                raise JointError("revolute/cylindrical/pin_slot set_q needs value")
-            clamped, _ = self.clamp_drive_value(jid, float(value))
-            rad = clamped * DEG
-            self.q[joint.q_index] = rad
-            joint.target = clamped
-            if (
-                joint.kind in ("cylindrical", "pin_slot")
-                and slide is not None
-                and joint.slide_index is not None
-            ):
-                self.q[joint.slide_index] = float(slide)
-                joint.slide_target = float(slide)
-        elif joint.kind == "planar":
-            if value is None:
-                raise JointError("planar set_q needs value")
-            # value = rotation about plane normal (deg); slide/slide_y = plane translations.
-            clamped, _ = self.clamp_drive_value(jid, float(value))
-            rad = clamped * DEG
-            # JointModelPlanar q = [x, y, theta]
-            if slide is not None and joint.slide_index is not None:
-                self.q[joint.slide_index] = float(slide)
-                joint.slide_target = float(slide)
-            if slide_y is not None and joint.slide_y_index is not None:
-                self.q[joint.slide_y_index] = float(slide_y)
-                joint.slide_y_target = float(slide_y)
-            self.q[joint.q_index + 2] = rad
-            joint.target = clamped
-        elif joint.kind == "prismatic":
-            if value is None:
-                raise JointError("prismatic set_q needs value")
-            qv, _ = self.clamp_drive_value(jid, float(value))
-            self.q[joint.q_index] = qv
-            joint.target = qv
-        elif joint.kind == "spherical":
-            # Full 3-DOF: RPY (deg) about the joint local frame → Pinocchio quaternion.
-            # Legacy: bare ``value`` alone is treated as rz (same axis as old one-axis drive).
-            if rpy is not None:
-                angles = [float(rpy[0]), float(rpy[1]), float(rpy[2])]
-            else:
-                cur = list(joint.target) if isinstance(joint.target, list) else [0.0, 0.0, 0.0]
-                if rx is not None:
-                    cur[0] = float(rx)
-                if ry is not None:
-                    cur[1] = float(ry)
-                if rz is not None:
-                    cur[2] = float(rz)
-                elif value is not None and rx is None and ry is None:
-                    cur[2] = float(value)
-                angles = cur
-            rad = np.array(angles, dtype=float) * DEG
-            rot = pin.rpy.rpyToMatrix(rad)
-            quat = pin.Quaternion(rot)
-            self.q[joint.q_index : joint.q_index + 4] = quat.coeffs()
-            joint.target = [float(angles[0]), float(angles[1]), float(angles[2])]
-        self._write_drive_target(joint)
-        if apply_links:
-            self._apply_motion_links(jid)
-        self.fk()
-        return self.snapshot()
-
-    def drive(
-        self,
-        jid: str,
-        start: float | Sequence[float] = 0.0,
-        end: float | Sequence[float] = 90.0,
-        steps: int = 12,
-        *,
-        axis: str | None = None,
-        slide: float | None = None,
-        slide_y: float | None = None,
-    ) -> list[dict]:
-        """Sweep a generalized coordinate. Ball accepts RPY triples or one axis.
-
-        When a Revolute/Slider (etc.) hits its lower/upper limit before ``end``,
-        Drive stops at the limit (does not keep sweeping past it).
-        """
-        if steps < 1:
-            raise JointError("drive needs at least one step")
-        joint = self.joints[jid]
-        frames = []
-        self.last_drive_stopped = None
-        if joint.kind == "spherical":
-            if isinstance(start, (list, tuple)) and isinstance(end, (list, tuple)):
-                s = [float(start[0]), float(start[1]), float(start[2])]
-                e = [float(end[0]), float(end[1]), float(end[2])]
-                for i in range(steps + 1):
-                    t = i / steps
-                    rpy = [s[k] + (e[k] - s[k]) * t for k in range(3)]
-                    frames.append(self.set_q(jid, rpy=rpy))
-                return frames
-            which = (axis or "rz").lower()
-            idx = {"rx": 0, "ry": 1, "rz": 2, "x": 0, "y": 1, "z": 2}.get(which)
-            if idx is None:
-                raise JointError(f"ball drive axis must be rx/ry/rz, got {axis!r}")
-            for i in range(steps + 1):
-                t = i / steps
-                angle = float(start) + (float(end) - float(start)) * t
-                cur = [0.0, 0.0, 0.0]
-                cur[idx] = angle
-                frames.append(self.set_q(jid, rpy=cur))
-            return frames
-        for i in range(steps + 1):
-            t = i / steps
-            value = float(start) + (float(end) - float(start)) * t
-            clamped, hit = self.clamp_drive_value(jid, value)
-            kwargs: dict[str, Any] = {}
-            if slide is not None:
-                kwargs["slide"] = float(slide)
-            if slide_y is not None:
-                kwargs["slide_y"] = float(slide_y)
-            frames.append(self.set_q(jid, clamped, **kwargs))
-            if hit and abs(clamped - float(end)) > 1e-9:
-                self.last_drive_stopped = {
-                    "joint": jid,
-                    "at": clamped,
-                    "requested_end": float(end),
+    def definition(self) -> dict:
+        definition = {
+            **({"joint_origins": [{"id": ident, "xyz": list(xyz)} for ident, xyz in self.joint_origins.items()]}
+               if self.joint_origins else {}),
+            "name": self.name,
+            "root": self.root,
+            "parts": [
+                {
+                    "id": pid,
+                    "local_from_joint": se3_to_list(part.local_from_joint),
+                }
+                for pid, part in self.parts.items()
+            ],
+            "joints": [
+                {
+                    "id": joint.id,
+                    "kind": joint.kind,
+                    "parent": joint.parent,
+                    "child": joint.child,
+                    "origin": list(joint.origin),
+                    "axis": list(joint.axis),
                     "lower": joint.lower,
                     "upper": joint.upper,
-                    "step": i,
+                    "target": copy_joint_target(joint.target),
+                    "slide": float(joint.slide_target),
+                    "slide_y": float(joint.slide_y_target),
                 }
-                snap = frames[-1]
-                snap["stopped_at_limit"] = True
-                snap["drive_stopped"] = dict(self.last_drive_stopped)
-                break
-        return frames
+                for joint in (self.joints[jid] for jid in self.order)
+            ],
+        }
+        if self.motion_links:
+            definition["motion_links"] = copy.deepcopy(self.motion_links)
+        return definition
 
-    def drive_sequence(self, steps: Sequence[dict], *, collect: bool = True) -> list[dict]:
-        """Run an ordered multi-joint Drive list (open-chain motion study).
-
-        Each step: ``{joint, start, end, steps?, axis?, slide?, slide_y?}``.
-        Joints are driven one after another; still no contact / closed loops.
-        """
-        if not steps:
-            raise JointError("drive_sequence needs at least one step")
-        frames: list[dict] = []
-        for i, step in enumerate(steps):
-            if not isinstance(step, dict):
-                raise JointError(f"drive_sequence step {i} must be an object")
-            jid = str(step.get("joint") or "")
-            if not jid:
-                raise JointError(f"drive_sequence step {i} missing joint")
-            n = int(step.get("steps") or 4)
-            joint = self.joints.get(jid)
-            if joint is None:
-                raise JointError(f"drive_sequence unknown joint {jid!r}")
-            if joint.kind == "prismatic":
-                start = float(step.get("start", 0.0))
-                end = float(step.get("end", 5.0))
-            elif joint.kind == "spherical" and isinstance(step.get("start"), (list, tuple)):
-                start = step.get("start") or [0.0, 0.0, 0.0]
-                end = step.get("end") or [30.0, 45.0, 60.0]
-            else:
-                start = float(step.get("start", 0.0))
-                end = float(step.get("end", 90.0))
-            chunk = self.drive(
-                jid,
-                start,
-                end,
-                n,
-                axis=step.get("axis"),
-                slide=step.get("slide"),
-                slide_y=step.get("slide_y"),
+    def _usd_projection_engine(self):
+        engine = self._engine
+        if hasattr(engine, "canonical_engine"):
+            authority = engine._authority
+            definition, bodies = authority.project_scope(engine._scope)
+            record = authority._scopes[engine._scope]
+            return type(engine.canonical_engine)._from_scoped_definition(
+                definition, bodies, owner_fields=record["owner_fields"],
+                optional_geometry=True, enforce_caps=False,
             )
-            if collect:
-                frames.extend(chunk)
-            else:
-                frames.append(chunk[-1] if chunk else self.snapshot())
-        return frames
+        return engine._candidate()
+
+    def _canonical_owner_usda(self) -> str:
+        return self._usd_projection_engine().usda(owner_contract=True)
 
     def author_usd(self) -> Usd.Stage:
-        stage = Usd.Stage.CreateInMemory()
-        stage.SetMetadata("comment", "UsdPhysics joints; Pinocchio FK. Not PhysX.")
-        world = UsdGeom.Xform.Define(stage, "/World")
-        UsdPhysics.ArticulationRootAPI.Apply(world.GetPrim())
-        for pid, part in self.parts.items():
-            xf = UsdGeom.Xform.Define(stage, f"/World/{pid}")
-            UsdPhysics.RigidBodyAPI.Apply(xf.GetPrim())
-            self._set_prim_xform(xf, part.xform)
-        UsdGeom.Xform.Define(stage, "/World/joints")
-        for joint in self.joints.values():
-            path = f"/World/joints/{joint.id}"
-            if joint.kind == "fixed":
-                prim_j = UsdPhysics.FixedJoint.Define(stage, path)
-            elif joint.kind == "revolute":
-                prim_j = UsdPhysics.RevoluteJoint.Define(stage, path)
-                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                if joint.lower is not None:
-                    prim_j.CreateLowerLimitAttr(float(joint.lower))
-                if joint.upper is not None:
-                    prim_j.CreateUpperLimitAttr(float(joint.upper))
-                drive = UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular")
-                drive.CreateTargetPositionAttr(float(joint.target))
-            elif joint.kind == "prismatic":
-                prim_j = UsdPhysics.PrismaticJoint.Define(stage, path)
-                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                if joint.lower is not None:
-                    prim_j.CreateLowerLimitAttr(float(joint.lower))
-                if joint.upper is not None:
-                    prim_j.CreateUpperLimitAttr(float(joint.upper))
-                drive = UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "linear")
-                drive.CreateTargetPositionAttr(float(joint.target))
-            elif joint.kind == "cylindrical":
-                # File truth: coaxial revolute + prismatic, not a PhysX D6.
-                rev = UsdPhysics.RevoluteJoint.Define(stage, path + "_rev")
-                rev.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                rev.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                rev.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(rev, joint)
-                UsdPhysics.DriveAPI.Apply(rev.GetPrim(), "angular").CreateTargetPositionAttr(float(joint.target))
-                sl = UsdPhysics.PrismaticJoint.Define(stage, path + "_slide")
-                sl.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                sl.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                sl.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(sl, joint)
-                UsdPhysics.DriveAPI.Apply(sl.GetPrim(), "linear").CreateTargetPositionAttr(0.0)
-                continue
-            elif joint.kind == "pin_slot":
-                # Rotate Z + slide X (perpendicular). Not coaxial Cylindrical.
-                rev = UsdPhysics.RevoluteJoint.Define(stage, path + "_rev")
-                rev.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                rev.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                rev.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(rev, joint)
-                UsdPhysics.DriveAPI.Apply(rev.GetPrim(), "angular").CreateTargetPositionAttr(
-                    float(joint.target)
-                )
-                sl = UsdPhysics.PrismaticJoint.Define(stage, path + "_slide")
-                sl.CreateAxisAttr().Set(UsdGeom.Tokens.x)
-                sl.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                sl.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(sl, joint)
-                UsdPhysics.DriveAPI.Apply(sl.GetPrim(), "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-                continue
-            elif joint.kind == "planar":
-                # No PhysicsPlanarJoint — author a D6 PhysicsJoint; FK is Planar.
-                prim_j = UsdPhysics.Joint.Define(stage, path)
-                prim_j.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                prim_j.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                prim_j.CreateCollisionEnabledAttr(False)
-                self._set_joint_locals(prim_j, joint)
-                UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular").CreateTargetPositionAttr(
-                    float(joint.target)
-                )
-                UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-                continue
-            else:
-                prim_j = UsdPhysics.SphericalJoint.Define(stage, path)
-                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                targets = (
-                    joint.target if isinstance(joint.target, list) else [0.0, 0.0, float(joint.target)]
-                )
-                for name, val in zip(("rotX", "rotY", "rotZ"), targets):
-                    UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), name).CreateTargetPositionAttr(
-                        float(val)
-                    )
-            prim_j.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-            prim_j.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-            prim_j.CreateCollisionEnabledAttr(False)
-            self._set_joint_locals(prim_j, joint)
-        self.stage = stage
-        return stage
-
-    def _set_joint_locals(self, prim_j, joint: Joint) -> None:
-        prim_j.CreateLocalPos0Attr().Set(Gf.Vec3f(*joint.origin))
-        child_origin = self.parts[joint.child].local_from_joint.inverse().translation
-        prim_j.CreateLocalPos1Attr().Set(Gf.Vec3f(float(child_origin[0]), float(child_origin[1]), float(child_origin[2])))
-
-    def _set_prim_xform(self, xf: UsdGeom.Xform, pose: pin.SE3) -> None:
-        xf.ClearXformOpOrder()
-        mat = Gf.Matrix4d()
-        t = np.eye(4)
-        t[:3, :3] = pose.rotation
-        t[:3, 3] = pose.translation
-        mat.SetRow(0, Gf.Vec4d(*t[0]))
-        mat.SetRow(1, Gf.Vec4d(*t[1]))
-        mat.SetRow(2, Gf.Vec4d(*t[2]))
-        mat.SetRow(3, Gf.Vec4d(*t[3]))
-        xf.AddTransformOp().Set(mat)
-
-    def _write_xforms(self) -> None:
-        if self.stage is None:
-            return
-        for pid, part in self.parts.items():
-            prim = self.stage.GetPrimAtPath(f"/World/{pid}")
-            if prim:
-                self._set_prim_xform(UsdGeom.Xform(prim), part.xform)
-
-    def _write_drive_target(self, joint: Joint) -> None:
-        if self.stage is None:
-            return
-        path = f"/World/joints/{joint.id}"
-        if joint.kind in ("cylindrical", "pin_slot"):
-            path = path + "_rev"
-        prim = self.stage.GetPrimAtPath(path)
-        if not prim:
-            return
-        if joint.kind == "spherical":
-            targets = (
-                joint.target if isinstance(joint.target, list) else [0.0, 0.0, float(joint.target)]
-            )
-            for name, val in zip(("rotX", "rotY", "rotZ"), targets):
-                if not prim.HasAPI(UsdPhysics.DriveAPI, name):
-                    UsdPhysics.DriveAPI.Apply(prim, name)
-                UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(val))
-            return
-        name = (
-            "angular"
-            if joint.kind in ("revolute", "cylindrical", "pin_slot", "planar")
-            else "linear"
-        )
-        if prim.HasAPI(UsdPhysics.DriveAPI, name):
-            UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(joint.target))
-        if joint.kind == "pin_slot":
-            slide_prim = self.stage.GetPrimAtPath(f"/World/joints/{joint.id}_slide")
-            if slide_prim and slide_prim.HasAPI(UsdPhysics.DriveAPI, "linear"):
-                UsdPhysics.DriveAPI(slide_prim, "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-        if joint.kind == "planar" and prim.HasAPI(UsdPhysics.DriveAPI, "linear"):
-            UsdPhysics.DriveAPI(prim, "linear").CreateTargetPositionAttr(float(joint.slide_target))
+        return self.stage
 
     def usda(self) -> str:
-        if self.stage is None:
-            self.author_usd()
-        return self.stage.GetRootLayer().ExportToString()
+        return self._canonical_owner_usda()
 
     def export_usd(self, path: str | Path) -> dict:
-        """Write the UsdPhysics joint stage to a .usda / .usd file (usdview-openable)."""
-        dest = Path(path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if self.stage is None:
-            self.author_usd()
-        if not self.stage.GetRootLayer().Export(str(dest)):
-            raise JointError(f"USD Export failed: {dest}")
-        if not dest.is_file() or dest.stat().st_size <= 0:
-            raise JointError(f"USD file missing/empty: {dest}")
-        text = dest.read_text(encoding="utf-8", errors="ignore")
-        return {
-            "path": str(dest),
-            "format": "usd",
-            "bytes": dest.stat().st_size,
-            "has_physics_joint": any(
-                token in text
-                for token in (
-                    "PhysicsRevoluteJoint",
-                    "PhysicsPrismaticJoint",
-                    "PhysicsFixedJoint",
-                    "PhysicsSphericalJoint",
-                    "PhysicsJoint",
-                )
-            ),
-        }
+        engine = self._usd_projection_engine()
+        return engine.export_usd(path, owner_contract=True)
 
     def world_mesh(self, pid: str) -> dict:
         part = self.parts[pid]
@@ -830,6 +491,10 @@ class Assembly:
                     "fusion": FUSION_NAME[joint.kind],
                     "parent": joint.parent,
                     "child": joint.child,
+                    "origin": list(joint.origin),
+                    "axis": list(joint.axis),
+                    "lower": joint.lower,
+                    "upper": joint.upper,
                     "target": (
                         list(joint.target)
                         if isinstance(joint.target, list)
@@ -837,13 +502,15 @@ class Assembly:
                     ),
                     "slide": joint.slide_target,
                     "slide_y": joint.slide_y_target,
-                    "lower": joint.lower,
-                    "upper": joint.upper,
-                    "dof": (
-                        3
-                        if joint.kind == "spherical"
-                        else (0 if joint.kind == "fixed" else joint.nq)
-                    ),
+                    "dof": {
+                        "fixed": 0,
+                        "revolute": 1,
+                        "prismatic": 1,
+                        "cylindrical": 2,
+                        "pin_slot": 2,
+                        "planar": 3,
+                        "spherical": 3,
+                    }[joint.kind],
                     "drives": joint.kind
                     in (
                         "revolute",
@@ -857,9 +524,11 @@ class Assembly:
             )
         out = {
             "name": self.name,
+            "root": self.root,
+            "grounded": self.root,
             "parts": parts,
             "joints": joints,
-            "motion_links": [dict(link) for link in self.motion_links],
+            "joint_origins": [{"id": ident, "xyz": list(xyz)} for ident, xyz in self.joint_origins.items()],
             "q": [float(v) for v in self.q],
             "solver": "pinocchio",
             "open_chain": True,
@@ -873,6 +542,1010 @@ class Assembly:
             out["drive_stopped"] = dict(self.last_drive_stopped)
             out["stopped_at_limit"] = True
         return out
+
+class _PartProjection:
+    def __init__(self, assembly, ident):
+        self._assembly = assembly
+        self.id = ident
+
+    @property
+    def mesh(self):
+        if self.id in self._assembly._mesh_overrides:
+            return self._assembly._mesh_overrides[self.id]
+        return _safe.tessellate(self._assembly._engine.bodies[self.id])
+
+    @property
+    def local_from_joint(self):
+        joint = next((row for row in self._assembly._engine.joints.values()
+                      if row["child"] == self.id), None)
+        if joint is None:
+            return self._assembly._pending_local_frames.get(
+                self.id, self._assembly._root_local_frames.get(self.id, pin.SE3.Identity())
+            )
+        frame = self._assembly._engine.origins[joint["child_origin"]]["frame"]
+        return self._assembly._pose_from_matrix(np.linalg.inv(np.asarray(frame, dtype=float)))
+
+    @property
+    def xform(self):
+        value = np.asarray(self._assembly._engine.components[self.id]["pose"], dtype=float)
+        return pin.SE3(value[:3, :3], value[:3, 3])
+
+
+class _JointProjection:
+    def __init__(self, assembly, ident):
+        self._assembly = assembly
+        self.id = ident
+
+    def _raw(self):
+        return self._assembly._engine.joints[self.id]
+
+    @property
+    def kind(self): return self._raw()["kind"]
+    @property
+    def parent(self): return self._raw()["parent"]
+    @property
+    def child(self): return self._raw()["child"]
+    @property
+    def origin(self): return tuple(self._assembly._joint_world_frame(self.id).translation.tolist())
+    @property
+    def axis(self): return tuple(self._raw()["owner_axis"])
+    @property
+    def lower(self):
+        if self.kind in ("fixed", "spherical"):
+            return self._raw().get("owner_limits", (None, None))[0]
+        key = "distance" if self.kind == "prismatic" else "angle"
+        return self._raw()["limits"].get(key, [None, None])[0]
+    @lower.setter
+    def lower(self, value): self._assembly.set_joint_limit(self.id, "lower", value)
+    @property
+    def upper(self):
+        if self.kind in ("fixed", "spherical"):
+            return self._raw().get("owner_limits", (None, None))[1]
+        key = "distance" if self.kind == "prismatic" else "angle"
+        return self._raw()["limits"].get(key, [None, None])[1]
+    @upper.setter
+    def upper(self, value): self._assembly.set_joint_limit(self.id, "upper", value)
+    @property
+    def target(self):
+        coords = self._raw()["coordinates"]
+        if self.kind == "spherical":
+            return [coords[key] for key in ("rx", "ry", "rz")]
+        return float(coords.get("distance" if self.kind == "prismatic" else "angle", 0.0))
+    @target.setter
+    def target(self, value):
+        if self.kind == "spherical":
+            self._assembly.set_q(self.id, rpy=value)
+        else:
+            self._assembly.set_q(self.id, value)
+    @property
+    def slide_target(self):
+        coords = self._raw()["coordinates"]
+        return float(coords.get("slide_x", coords.get("slide", 0.0)))
+    @slide_target.setter
+    def slide_target(self, value): self._assembly.set_q(self.id, slide=value)
+    @property
+    def slide_y_target(self):
+        return float(self._raw()["coordinates"].get("slide_y", 0.0))
+    @slide_y_target.setter
+    def slide_y_target(self, value): self._assembly.set_q(self.id, slide_y=value)
+    @property
+    def q_index(self):
+        return self._assembly._owner_joint_indices().get(self.id)
+    @property
+    def slide_index(self):
+        if self.q_index is None:
+            return None
+        if self.kind in ("cylindrical", "pin_slot"):
+            return self.q_index + 1
+        if self.kind == "planar":
+            return self.q_index
+        return None
+    @property
+    def slide_y_index(self):
+        return self.q_index + 1 if self.kind == "planar" else None
+    @property
+    def nq(self):
+        return {"fixed": 0, "revolute": 1, "prismatic": 1, "cylindrical": 2,
+                "pin_slot": 2, "planar": 4, "spherical": 4}[self.kind]
+    @property
+    def drive(self):
+        return self._raw().get("owner_drive", "angular3" if self.kind == "spherical"
+                               else "linear" if self.kind == "prismatic" else "angular")
+
+
+class Assembly:
+    """Owner facade for legacy workflows.
+
+    ``model`` and ``data`` expose the canonical forest engine. ``q`` is a
+    read-only owner-layout projection; mutate coordinates through ``set_q``.
+    """
+
+    def __init__(self, name: str = "assembly"):
+        if __package__:
+            from . import kinematics as kinematics_module
+        else:
+            kinematics_module = sys.modules.get("phase5_kinematics")
+            if kinematics_module is None:
+                path = Path(__file__).with_name("kinematics.py")
+                spec = importlib.util.spec_from_file_location("phase5_kinematics", path)
+                kinematics_module = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = kinematics_module
+                spec.loader.exec_module(kinematics_module)
+        owner_module = sys.modules.get(__name__)
+        if owner_module is not None:
+            kinematics_module.legacy = owner_module
+            kinematics_module.JointError = JointError
+        self._engine = kinematics_module.Assembly(name)
+        self._mesh_overrides = {}
+        self._root_local_frames = {}
+        self._pending_local_frames = {}
+        self._joint_origin_markers = {}
+        self._neutral_joint_frames = None
+        self._neutral_signature = None
+        self._stage_view_ref = None
+        self._stage_view_refs = []
+        self._stage_layer_refs = []
+        self._stage_signature = None
+        self.backend = "pinocchio"
+        self.last_drive_stopped = None
+        self._mutation_depth = 0
+
+    @staticmethod
+    def _pose_from_matrix(value):
+        value = np.asarray(value, dtype=float)
+        return pin.SE3(value[:3, :3], value[:3, 3])
+
+    @property
+    def engine(self):
+        return self._engine
+
+    def bind_scoped_authority(self, authority, scope):
+        if scope not in authority._scopes:
+            authority.import_owner_scope(scope, self)
+        self._engine = authority.adapter(scope)
+        self._invalidate_usd()
+        self._neutral_joint_frames = None
+        self._neutral_signature = None
+        return self
+
+    @property
+    def name(self):
+        return self._engine.name
+
+    @name.setter
+    def name(self, value):
+        self._engine.name = value
+
+    @property
+    def parts(self):
+        return {ident: _PartProjection(self, ident) for ident in self._engine.components}
+
+    @property
+    def joints(self):
+        return {ident: _JointProjection(self, ident) for ident in self._engine.joints}
+
+    @property
+    def order(self):
+        return list(self._engine.joints)
+
+    @property
+    def root(self):
+        roots = [ident for ident, row in self._engine.components.items() if row["grounded"]]
+        return roots[0] if roots else None
+
+    @root.setter
+    def root(self, ident):
+        if ident is not None and ident not in self._engine.components:
+            raise JointError("assembly root is missing")
+        candidate = self._engine._candidate()
+        for cid, component in candidate.components.items():
+            component["grounded"] = cid == ident
+        candidate._rebuild()
+        self._replace_engine_candidate(candidate)
+        self._neutral_joint_frames = None
+
+    @property
+    def joint_origins(self):
+        return copy.deepcopy(self._joint_origin_markers)
+
+    @property
+    def motion_links(self):
+        return [
+            {"driver": row["source"], "driven": row["target"],
+             "ratio": row["ratio"], "offset": row["offset"]}
+            for row in self._engine.links.values()
+        ]
+
+    @motion_links.setter
+    def motion_links(self, links):
+        self.replace_motion_links(links)
+
+    @property
+    def model(self): return self._engine.model
+    @property
+    def data(self): return self._engine.data
+    def _owner_joint_order(self):
+        if self.root is None:
+            return []
+        ordered, stack = [], [self.root]
+        while stack:
+            parent = stack.pop()
+            for jid, joint in self._engine.joints.items():
+                if joint["parent"] == parent:
+                    ordered.append(jid)
+                    stack.append(joint["child"])
+        return ordered
+
+    def _owner_joint_indices(self):
+        widths = {"fixed": 1, "revolute": 1, "prismatic": 1, "cylindrical": 2,
+                  "pin_slot": 2, "planar": 4, "spherical": 4}
+        indices, index = {}, 0
+        for jid in self._owner_joint_order():
+            indices[jid] = index
+            index += widths[self._engine.joints[jid]["kind"]]
+        return indices
+
+    @property
+    def q(self):
+        values = []
+        for jid in self._owner_joint_order():
+            joint = self._engine.joints[jid]
+            coordinates, kind = joint["coordinates"], joint["kind"]
+            if kind == "fixed":
+                values.append(0.0)
+            elif kind == "revolute":
+                values.append(coordinates["angle"] * DEG)
+            elif kind == "prismatic":
+                values.append(coordinates["distance"])
+            elif kind in ("cylindrical", "pin_slot"):
+                values.extend((coordinates["angle"] * DEG, coordinates["slide"]))
+            elif kind == "planar":
+                angle = coordinates["angle"] * DEG
+                values.extend((coordinates["slide_x"], coordinates["slide_y"], math.cos(angle), math.sin(angle)))
+            else:
+                rotation = pin.rpy.rpyToMatrix(np.asarray([coordinates[key] for key in ("rx", "ry", "rz")]) * DEG)
+                values.extend(pin.Quaternion(rotation).coeffs().tolist())
+        result = np.asarray(values, dtype=float)
+        result.setflags(write=False)
+        return result
+    @property
+    def stage(self):
+        signature = self._owner_stage_signature()
+        if self._stage_signature != signature:
+            self._refresh_owner_stage_views(signature)
+        stage = self._stage_view_ref() if self._stage_view_ref is not None else None
+        if stage is None:
+            stage = self._author_owner_stage_view()
+        return stage
+
+    @stage.setter
+    def stage(self, value):
+        if value is None:
+            self._stage_view_ref = None
+            self._stage_signature = self._owner_stage_signature()
+            return
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        if value is engine.stage:
+            layer = Sdf.Layer.CreateAnonymous("owner-assigned-stage.usda")
+            if not layer.ImportFromString(self._canonical_owner_usda()):
+                raise JointError("USD projection could not be opened")
+            value = Usd.Stage.Open(layer)
+        self._register_owner_stage_view(value)
+
+    def _author_owner_stage_view(self):
+        engine = self._usd_projection_engine()
+        stage = engine.author_usd(owner_contract=True)
+        return self._register_owner_stage_view(stage)
+
+    def _register_owner_stage_view(self, stage):
+        if not isinstance(stage, Usd.Stage):
+            raise JointError("owner USD view must be a Usd.Stage")
+        setattr(stage, _OWNER_STAGE_VIEW_ATTRIBUTE, True)
+        reference = next(
+            (existing for existing in self._stage_view_refs if existing() is stage),
+            None,
+        )
+        if reference is None:
+            reference = weakref.ref(stage)
+            self._stage_view_refs.append(reference)
+        owner_refs = [
+            existing for existing in getattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, ())
+            if existing() is not None
+        ]
+        if not any(existing() is self for existing in owner_refs):
+            owner_refs.append(weakref.ref(self))
+        setattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, owner_refs)
+        self._stage_view_ref = reference
+        self._stage_signature = self._owner_stage_signature()
+        stage.GetRootLayer()
+        return stage
+
+    def _register_owner_stage_layer(self, layer):
+        if not isinstance(layer, Sdf.Layer):
+            raise JointError("owner USD view layer must be an Sdf.Layer")
+        reference = next(
+            (existing for existing in self._stage_layer_refs if existing() is layer),
+            None,
+        )
+        if reference is None:
+            self._stage_layer_refs.append(weakref.ref(layer))
+        return layer
+
+    def _live_owner_stage_views(self):
+        live_refs = []
+        live_stages = []
+        seen = set()
+        for reference in self._stage_view_refs:
+            stage = reference()
+            if stage is None:
+                continue
+            live_refs.append(reference)
+            if id(stage) not in seen:
+                live_stages.append(stage)
+                seen.add(id(stage))
+        self._stage_view_refs = live_refs
+        return live_stages
+
+    def _live_owner_stage_layers(self):
+        live_refs = []
+        live_layers = []
+        seen = set()
+        for reference in self._stage_layer_refs:
+            layer = reference()
+            if layer is None:
+                continue
+            live_refs.append(reference)
+            if id(layer) not in seen:
+                live_layers.append(layer)
+                seen.add(id(layer))
+        self._stage_layer_refs = live_refs
+        return live_layers
+
+    def _owner_stage_signature(self):
+        return (
+            hashlib.sha256(repr(self._engine.definition()).encode("utf-8")).hexdigest(),
+            tuple((cid, id(body)) for cid, body in sorted(self._engine.bodies.items())),
+        )
+
+    def _refresh_owner_stage_views(self, signature=None):
+        views = self._live_owner_stage_views()
+        layers = self._live_owner_stage_layers()
+        if views or layers:
+            text = self._canonical_owner_usda()
+            refreshed = set()
+            for stage in views:
+                layer = stage.GetRootLayer()
+                if id(layer) in refreshed:
+                    continue
+                refreshed.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("owner USD view could not be refreshed")
+            for layer in layers:
+                if id(layer) in refreshed:
+                    continue
+                refreshed.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("owner USD view could not be refreshed")
+        self._stage_signature = signature or self._owner_stage_signature()
+        return views
+
+    def _invalidate_usd(self):
+        self._stage_view_ref = None
+        self._stage_signature = None
+
+    def _engine_signature(self):
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        return (id(engine.components), id(engine.joints), id(engine.origins),
+                id(engine.model), id(engine.data), id(engine.q), id(engine.stage))
+
+    def _joint_world_frame(self, jid):
+        signature = self._engine_signature()
+        if self._neutral_joint_frames is None or self._neutral_signature != signature:
+            candidate = self._engine._candidate()
+            for joint in candidate.joints.values():
+                for key in joint["coordinates"]:
+                    joint["coordinates"][key] = 0.0
+            candidate._rebuild()
+            self._neutral_joint_frames = {}
+            for ident, joint in candidate.joints.items():
+                parent_pose = np.asarray(candidate.components[joint["parent"]]["pose"], dtype=float)
+                parent_frame = np.asarray(candidate.origins[joint["parent_origin"]]["frame"], dtype=float)
+                self._neutral_joint_frames[ident] = self._pose_from_matrix(parent_pose @ parent_frame)
+            self._neutral_signature = signature
+        return self._neutral_joint_frames[jid]
+
+    def _neutral_parent_pose(self, pid):
+        candidate = self._engine._candidate()
+        for joint in candidate.joints.values():
+            for key in joint["coordinates"]:
+                joint["coordinates"][key] = 0.0
+        candidate._rebuild()
+        return np.asarray(candidate.components[pid]["pose"], dtype=float)
+
+
+    def _commit(self, candidate):
+        self._replace_engine_candidate(candidate)
+        self._neutral_joint_frames = None
+        self._neutral_signature = None
+        self._refresh_owner_stage_views()
+
+    def _replace_engine_candidate(self, candidate):
+        commit = getattr(self._engine, "commit_candidate", None)
+        if commit is not None:
+            commit(candidate)
+        else:
+            self._engine.__dict__.update(candidate.__dict__)
+
+    def _copy_for_engine(self, engine):
+        result = copy.copy(self)
+        result._engine = engine
+        result._stage_view_ref = None
+        result._stage_view_refs = []
+        result._stage_layer_refs = []
+        result._stage_signature = None
+        return result
+
+    def _capture_mutation_state(self):
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        engine_stage = engine.stage
+        adapter_capture = getattr(self._engine, "capture_state", None)
+        stage_view_texts = []
+        seen_layers = set()
+        for reference in self._stage_view_refs:
+            stage = reference()
+            if stage is not None:
+                layer = stage.GetRootLayer()
+                stage_view_texts.append((reference, layer.ExportToString()))
+                seen_layers.add(id(layer))
+        layer_view_texts = []
+        for layer in self._live_owner_stage_layers():
+            if id(layer) not in seen_layers:
+                layer_view_texts.append((weakref.ref(layer), layer.ExportToString()))
+                seen_layers.add(id(layer))
+        return {
+            "engine_dict": None if adapter_capture else self._engine.__dict__.copy(),
+            "adapter_state": adapter_capture() if adapter_capture else None,
+            "engine_stage_text": engine_stage.GetRootLayer().ExportToString() if engine_stage else None,
+            "stage_view_ref": self._stage_view_ref,
+            "stage_view_refs": list(self._stage_view_refs),
+            "stage_view_texts": stage_view_texts,
+            "stage_layer_refs": list(self._stage_layer_refs),
+            "layer_view_texts": layer_view_texts,
+            "stage_signature": self._stage_signature,
+            "neutral_joint_frames": copy.deepcopy(self._neutral_joint_frames),
+            "neutral_signature": self._neutral_signature,
+            "last_drive_stopped": copy.deepcopy(self.last_drive_stopped),
+        }
+
+    def _restore_mutation_state(self, state):
+        adapter_restore = getattr(self._engine, "restore_state", None)
+        if adapter_restore:
+            adapter_restore(state["adapter_state"])
+        else:
+            self._engine.__dict__.clear()
+            self._engine.__dict__.update(state["engine_dict"])
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        if engine.stage is not None and state["engine_stage_text"] is not None:
+            if not engine.stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
+                raise JointError("could not restore forest USD after failed owner mutation")
+        self._stage_view_ref = state["stage_view_ref"]
+        self._stage_view_refs = state["stage_view_refs"]
+        self._stage_layer_refs = state["stage_layer_refs"]
+        self._stage_signature = state["stage_signature"]
+        restored_layers = set()
+        for reference, text in state["stage_view_texts"]:
+            stage = reference()
+            if stage is not None:
+                layer = stage.GetRootLayer()
+                if id(layer) in restored_layers:
+                    continue
+                restored_layers.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("could not restore caller-owned owner USD view")
+        for reference, text in state["layer_view_texts"]:
+            layer = reference()
+            if layer is not None and id(layer) not in restored_layers:
+                restored_layers.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("could not restore caller-owned owner USD view")
+        self._neutral_joint_frames = state["neutral_joint_frames"]
+        self._neutral_signature = state["neutral_signature"]
+        self.last_drive_stopped = copy.deepcopy(state["last_drive_stopped"])
+
+    def add_part(self, pid: str, body=None, mesh: dict | None = None, local_from_joint=None):
+        if pid in self._engine.components:
+            raise JointError(f"duplicate part {pid}")
+        if mesh is None:
+            if body is None:
+                body = _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0)
+            mesh = _safe.tessellate(body)
+        local = local_from_joint or pin.SE3.Identity()
+        self._engine.add_component(pid, body, grounded=self.root is None, geometry_optional=body is None)
+        self._mesh_overrides[pid] = mesh
+        self._pending_local_frames[pid] = local
+        if self.root == pid:
+            self._root_local_frames[pid] = local
+        return self.parts[pid]
+
+    def add_joint_origin(self, ident: str, xyz) -> None:
+        if not isinstance(ident, str) or not ident or len(ident) > 100:
+            raise JointError("joint origin ID must contain 1–100 characters")
+        if ident in self._joint_origin_markers:
+            raise JointError(f"duplicate joint origin {ident}")
+        self._joint_origin_markers[ident] = _finite_vector(xyz, 3, "joint origin")
+
+    def add_joint(self, jid: str, kind: str, parent: str, child: str, **kwargs):
+        if jid in self._engine.joints:
+            raise JointError(f"duplicate joint {jid}")
+        if parent not in self._engine.components or child not in self._engine.components:
+            raise JointError(f"joint {jid} references a missing part")
+        if parent == child:
+            raise JointError("joint cannot connect a part to itself")
+        if self._creates_cycle(parent, child):
+            raise JointError("open-chain only: joint would close a loop")
+        joint = Joint(jid, kind, parent, child, **kwargs)
+        candidate = self._engine._candidate()
+        parent_pose = self._neutral_parent_pose(parent)
+        world_joint = axis_frame(joint.origin, joint.axis)
+        parent_frame = np.linalg.inv(parent_pose) @ np.asarray(se3_to_list(world_joint))
+        child_local = self._pending_local_frames.get(child, pin.SE3.Identity())
+        child_frame = np.asarray(se3_to_list(child_local.inverse()))
+        parent_origin = self._generated_origin_id(jid, "p", candidate.origins)
+        child_origin = self._generated_origin_id(jid, "c", candidate.origins)
+        self._add_origin_frame(candidate, parent_origin, parent, parent_frame)
+        self._add_origin_frame(candidate, child_origin, child, child_frame)
+        candidate.add_joint(jid, kind, parent, child, parent_origin, child_origin)
+        candidate.joints[jid]["owner_axis"] = tuple(joint.axis)
+        candidate.joints[jid]["owner_drive"] = joint.drive
+        coordinate = "distance" if kind == "prismatic" else "angle"
+        if kind in ("fixed", "spherical") and (joint.lower is not None or joint.upper is not None):
+            candidate.joints[jid]["owner_limits"] = [joint.lower, joint.upper]
+        elif kind != "fixed" and (joint.lower is not None or joint.upper is not None):
+            candidate.joints[jid]["limits"][coordinate] = [joint.lower, joint.upper]
+        candidate._rebuild()
+        self._commit(candidate)
+        self._pending_local_frames.pop(child, None)
+        self._neutral_joint_frames = None
+        return self.joints[jid]
+
+    @staticmethod
+    def _generated_origin_id(jid, side, origins):
+        token = hashlib.sha256(f"{jid}\0{side}".encode()).hexdigest()[:20]
+        base = f"__owner_joint_{side}_{token}"
+        result, suffix = base, 0
+        while result in origins:
+            suffix += 1
+            result = f"{base}_{suffix}"
+        return result
+
+    @staticmethod
+    def _add_origin_frame(engine, ident, cid, value):
+        value = np.asarray(value, dtype=float)
+        engine.add_origin(
+            ident, cid, point=value[:3, 3], z=value[:3, 2], x=value[:3, 0]
+        )
+
+    def validate(self):
+        if not self._engine.components:
+            raise JointError("assembly has no parts")
+        if self.root not in self._engine.components:
+            raise JointError("assembly root is missing")
+        parents = {}
+        for jid, raw in self._engine.joints.items():
+            if raw["parent"] not in self._engine.components or raw["child"] not in self._engine.components:
+                raise JointError(f"joint {jid} references a missing part")
+            child = raw["child"]
+            if child == self.root:
+                raise JointError("grounded root cannot have a parent joint")
+            if child in parents:
+                raise JointError(f"part {child!r} has more than one parent joint")
+            parents[child] = raw["parent"]
+        for pid in self._engine.components:
+            seen, current = set(), pid
+            while current != self.root:
+                if current in seen:
+                    raise JointError("assembly joint graph contains a cycle")
+                seen.add(current)
+                current = parents.get(current)
+                if current is None:
+                    raise JointError(f"part {pid!r} is disconnected from the grounded root")
+
+    def build(self):
+        self.validate()
+        self._engine._rebuild()
+
+    def fk(self):
+        if getattr(self._engine, "commit_candidate", None) is not None:
+            self._engine._candidate()._rebuild()
+        else:
+            self._engine._rebuild()
+
+    def _limit(self, jid):
+        joint = self._engine.joints[jid]
+        coordinate = "distance" if joint["kind"] == "prismatic" else "angle"
+        return tuple(joint["limits"].get(coordinate, (None, None)))
+
+    @_transactional_mutation
+    def set_limits(self, jid, lower=None, upper=None):
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no limits")
+        old_lower, old_upper = self.joint_limits(jid)
+        new_lower = old_lower if lower is None else _finite_number(lower, "joint lower limit")
+        new_upper = old_upper if upper is None else _finite_number(upper, "joint upper limit")
+        return self._set_joint_limits(jid, joint, new_lower, new_upper)
+
+    @_transactional_mutation
+    def set_joint_limit(self, jid, side, value):
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no limits")
+        if side not in ("lower", "upper"):
+            raise JointError("joint limit side must be lower or upper")
+        current_lower, current_upper = self.joint_limits(jid)
+        bound = None if value is None else _finite_number(value, f"joint {side} limit")
+        new_lower = bound if side == "lower" else current_lower
+        new_upper = bound if side == "upper" else current_upper
+        return self._set_joint_limits(jid, joint, new_lower, new_upper)
+
+    def _set_joint_limits(self, jid, joint, new_lower, new_upper):
+        if new_lower is not None and new_upper is not None and new_lower > new_upper:
+            raise JointError(f"joint {jid} lower > upper")
+        if joint.kind == "spherical":
+            candidate = self._engine._candidate()
+            raw = candidate.joints[jid]
+            raw["coordinates"]["rz"] = 0.0
+            if new_lower is None and new_upper is None:
+                raw.pop("owner_limits", None)
+            else:
+                raw["owner_limits"] = [new_lower, new_upper]
+            candidate._rebuild()
+            self._commit(candidate)
+            return self.snapshot()
+        candidate = self._engine._candidate()
+        raw = candidate.joints[jid]
+        coordinate = "distance" if raw["kind"] == "prismatic" else "angle"
+        if new_lower is None and new_upper is None:
+            raw["limits"].pop(coordinate, None)
+        else:
+            raw["limits"][coordinate] = [new_lower, new_upper]
+        current = raw["coordinates"][coordinate]
+        if new_lower is not None:
+            current = max(current, new_lower)
+        if new_upper is not None:
+            current = min(current, new_upper)
+        raw["coordinates"][coordinate] = current
+        candidate._rebuild()
+        self._commit(candidate)
+        return self.snapshot()
+
+    def joint_limits(self, jid):
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind in ("fixed", "spherical"):
+            return joint.lower, joint.upper
+        return self._limit(jid)
+
+    def clamp_drive_value(self, jid, value):
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        value = _finite_number(value, "drive coordinate")
+        lower, upper = joint.lower, joint.upper
+        result = max(value, lower) if lower is not None else value
+        result = min(result, upper) if upper is not None else result
+        return result, result != value
+
+    def _apply_coordinates(self, candidate, jid, coordinates, apply_links=True):
+        raw = candidate.joints[jid]
+        values = candidate._validate_coordinates(raw, coordinates)
+        raw["coordinates"].update(values)
+        if apply_links:
+            self._propagate_owner_links(candidate, jid)
+        candidate._rebuild()
+
+    def _propagate_owner_links(self, candidate, source, visiting=None):
+        candidate._propagate_link(source, visiting=visiting)
+
+    @_transactional_mutation
+    def set_q(self, jid, value=None, *, slide=None, slide_y=None, rx=None, ry=None,
+              rz=None, rpy=None, apply_links=True):
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        kind = joint.kind
+        supplied = {name: item for name, item in (
+            ("value", value), ("slide", slide), ("slide_y", slide_y), ("rx", rx),
+            ("ry", ry), ("rz", rz), ("rpy", rpy),
+        ) if item is not None}
+        if kind == "fixed":
+            raise JointError("rigid joint has no drive DOF")
+        supported = {
+            "revolute": {"value"}, "prismatic": {"value"},
+            "cylindrical": {"value", "slide"}, "pin_slot": {"value", "slide"},
+            "planar": {"value", "slide", "slide_y"},
+            "spherical": {"value", "rx", "ry", "rz", "rpy"},
+        }[kind]
+        unsupported = set(supplied) - supported
+        if unsupported:
+            raise JointError(f"{kind} joint does not support coordinate(s): {', '.join(sorted(unsupported))}")
+        if not supplied:
+            raise JointError(f"{kind} set_q requires at least one coordinate")
+        if kind == "spherical" and "rpy" in supplied and len(supplied) != 1:
+            raise JointError("Ball set_q accepts either an RPY triple or individual coordinates")
+        if kind == "spherical" and "value" in supplied and len(supplied) != 1:
+            raise JointError("Ball value is the legacy RZ coordinate and cannot be combined")
+        if kind in ("revolute", "prismatic") and "value" not in supplied:
+            raise JointError(f"{kind} set_q needs value")
+        coordinates = {}
+        if value is not None:
+            value = _finite_number(value, "joint target")
+            if kind in ("revolute", "cylindrical", "pin_slot", "planar"):
+                lower, upper = self._limit(jid)
+                value = max(-180.0 if lower is None else lower, value)
+                value = min(180.0 if upper is None else upper, value)
+                coordinates["angle"] = value
+            elif kind == "prismatic":
+                lower, upper = self._limit(jid)
+                value = max(-1e6 if lower is None else lower, value)
+                value = min(1e6 if upper is None else upper, value)
+                coordinates["distance"] = value
+            else:
+                coordinates["rz"] = value
+        if slide is not None:
+            coordinates["slide_x" if kind == "planar" else "slide"] = _finite_number(slide, "joint slide target")
+        if slide_y is not None:
+            coordinates["slide_y"] = _finite_number(slide_y, "joint slide-y target")
+        if rpy is not None:
+            coordinates.update(dict(zip(("rx", "ry", "rz"), _finite_vector(rpy, 3, "joint RPY target"))))
+        else:
+            for key, raw in (("rx", rx), ("ry", ry), ("rz", rz)):
+                if raw is not None:
+                    coordinates[key] = _finite_number(raw, f"joint {key} target")
+        candidate = self._engine._candidate()
+        self._apply_coordinates(candidate, jid, coordinates, apply_links)
+        self._commit(candidate)
+        return self.snapshot()
+
+    def add_motion_link(self, driver, driven, ratio=1.0, *, offset=0.0):
+        candidate = self._engine._candidate()
+        self._add_owner_motion_link_candidate(candidate, driver, driven, ratio, offset)
+        candidate._rebuild()
+        self._commit(candidate)
+        return next(dict(link) for link in self.motion_links if link["driven"] == driven)
+
+    @_transactional_mutation
+    def replace_motion_links(self, links):
+        if not isinstance(links, (list, tuple)):
+            raise JointError("motion links must be a list or tuple")
+        candidate = self._engine._candidate()
+        candidate.links.clear()
+        for link in links:
+            if type(link) is not dict or set(link) - {"driver", "driven", "ratio", "offset"}:
+                raise JointError("motion link state is invalid")
+            self._add_owner_motion_link_candidate(
+                candidate,
+                link.get("driver"),
+                link.get("driven"),
+                ratio=link.get("ratio", 1.0),
+                offset=link.get("offset", 0.0),
+            )
+        candidate._rebuild()
+        self._commit(candidate)
+        return self.motion_links
+
+    def _add_owner_motion_link_candidate(self, candidate, driver, driven, ratio, offset):
+        if (not isinstance(driver, str) or not isinstance(driven, str)
+                or driver not in candidate.joints or driven not in candidate.joints):
+            raise JointError("motion link needs existing driver and driven joints")
+        source, target = candidate.joints[driver], candidate.joints[driven]
+        if (driver == driven or source["kind"] in ("fixed", "spherical")
+                or target["kind"] in ("fixed", "spherical")):
+            raise JointError("motion link needs distinct non-rigid scalar joints")
+        ratio = _finite_number(ratio, "motion-link ratio")
+        offset = _finite_number(offset, "motion-link offset")
+        if any(link["target"] == driven for link in candidate.links.values()):
+            raise JointError(f"joint {driven!r} already has a motion link")
+        graph = {}
+        for link in candidate.links.values():
+            graph.setdefault(link["source"], []).append(link["target"])
+        graph.setdefault(driver, []).append(driven)
+
+        def reaches(start, goal, seen=None):
+            seen = set() if seen is None else seen
+            if start == goal:
+                return True
+            if start in seen:
+                return False
+            seen.add(start)
+            return any(reaches(child, goal, seen) for child in graph.get(start, ()))
+
+        if reaches(driven, driver):
+            raise JointError("motion link would cycle")
+        token = hashlib.sha256(f"{driver}\0{driven}".encode()).hexdigest()[:20]
+        lid = f"owner_link_{token}"
+        coordinate = lambda item: "distance" if item["kind"] == "prismatic" else "angle"
+        candidate.links[lid] = {
+            "source": driver, "target": driven, "ratio": ratio, "offset": offset,
+            "source_coordinate": coordinate(source), "target_coordinate": coordinate(target),
+            "owner_compatible_clamp": True,
+        }
+
+    def _apply_motion_links(self, source_jid, visiting=None):
+        if source_jid in self._engine.joints:
+            candidate = self._engine._candidate()
+            self._propagate_owner_links(candidate, source_jid, visiting)
+            candidate._rebuild()
+            self._commit(candidate)
+
+    def poses_at(self, jid, value):
+        if jid not in self._engine.joints:
+            raise JointError(f"unknown joint {jid!r}")
+        candidate = self._engine._candidate()
+        view = self._copy_for_engine(candidate)
+        view.set_q(jid, value)
+        return {pid: part.xform for pid, part in view.parts.items()}
+
+    @_transactional_mutation
+    def drive(
+        self,
+        jid: str,
+        start: float | Sequence[float] = 0.0,
+        end: float | Sequence[float] = 90.0,
+        steps: int = 12,
+        *,
+        axis: str | None = None,
+        slide: float | None = None,
+        slide_y: float | None = None,
+    ) -> list[dict]:
+        """Sweep one coordinate, or all three Ball RPY coordinates."""
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= MAX_DRIVE_STEPS:
+            raise JointError(f"drive steps must be an integer from 1 to {MAX_DRIVE_STEPS}")
+        if not isinstance(jid, str) or not jid:
+            raise JointError(f"unknown joint {jid!r}")
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no drive DOF")
+        if slide is not None and joint.kind not in ("cylindrical", "pin_slot", "planar"):
+            raise JointError(f"{joint.kind} drive does not support a slide coordinate")
+        if slide_y is not None and joint.kind != "planar":
+            raise JointError(f"{joint.kind} drive does not support a slide-y coordinate")
+        slide = None if slide is None else _finite_number(slide, "joint slide target")
+        slide_y = None if slide_y is None else _finite_number(slide_y, "joint slide-y target")
+        vector_start = isinstance(start, (list, tuple, np.ndarray))
+        vector_end = isinstance(end, (list, tuple, np.ndarray))
+        if vector_start != vector_end:
+            raise JointError("drive start and end must both be scalars or both be triples")
+        if vector_start:
+            start = _finite_vector(start, 3, "drive start")
+            end = _finite_vector(end, 3, "drive end")
+            if joint.kind != "spherical":
+                raise JointError("only Ball joints accept RPY drive triples")
+        else:
+            start = _finite_number(start, "drive start")
+            end = _finite_number(end, "drive end")
+        if vector_start:
+            if axis is not None:
+                raise JointError("Ball RPY-vector drive cannot also select an axis")
+            coordinate = None
+        else:
+            if axis is not None and not isinstance(axis, str):
+                raise JointError("drive coordinate must be a string")
+            aliases = {"x": "rx", "y": "ry", "z": "rz"}
+            coordinate = aliases.get(axis.lower(), axis.lower()) if axis is not None else None
+            supported = {
+                "revolute": {"angle"},
+                "prismatic": {"distance"},
+                "cylindrical": {"angle", "slide"},
+                "pin_slot": {"angle", "slide"},
+                "planar": {"angle", "slide", "slide_x", "slide_y"},
+                "spherical": {"rx", "ry", "rz"},
+            }[joint.kind]
+            if coordinate is None:
+                coordinate = "distance" if joint.kind == "prismatic" else (
+                    "rz" if joint.kind == "spherical" else "angle"
+                )
+            if coordinate not in supported:
+                raise JointError(
+                    f"{joint.kind} drive does not support coordinate {coordinate!r}"
+                )
+            if joint.kind != "spherical" and coordinate in ("rx", "ry", "rz"):
+                raise JointError(f"{joint.kind} drive does not support Ball coordinates")
+        if self.model is None:
+            self.build()
+        frames = []
+        self.last_drive_stopped = None
+        if joint.kind == "spherical":
+            if vector_start:
+                s = start
+                e = end
+                for i in range(steps + 1):
+                    t = i / steps
+                    rpy = [s[k] + (e[k] - s[k]) * t for k in range(3)]
+                    frames.append(self.set_q(jid, rpy=rpy))
+                return frames
+        parameter = {
+            "angle": "value",
+            "distance": "value",
+            "slide": "slide",
+            "slide_x": "slide",
+            "slide_y": "slide_y",
+            "rx": "rx",
+            "ry": "ry",
+            "rz": "rz",
+        }.get(coordinate)
+        if parameter is None:
+            raise JointError("unsupported drive coordinate")
+        if parameter == "slide" and slide is not None:
+            raise JointError("drive cannot vary and fix the slide coordinate at once")
+        if parameter == "slide_y" and slide_y is not None:
+            raise JointError("drive cannot vary and fix the slide-y coordinate at once")
+        for i in range(steps + 1):
+            t = i / steps
+            coordinate_value = start + (end - start) * t
+            clamped, hit = self.clamp_drive_value(jid, coordinate_value)
+            coordinates = {parameter: clamped}
+            if slide is not None and parameter != "slide":
+                coordinates["slide"] = slide
+            if slide_y is not None and parameter != "slide_y":
+                coordinates["slide_y"] = slide_y
+            frames.append(self.set_q(jid, **coordinates))
+            if hit and abs(clamped - float(end)) > 1e-9:
+                self.last_drive_stopped = {"joint": jid, "at": clamped, "requested_end": float(end), "lower": joint.lower, "upper": joint.upper, "step": i}
+                frames[-1]["stopped_at_limit"] = True
+                frames[-1]["drive_stopped"] = dict(self.last_drive_stopped)
+                break
+        return frames
+
+    @_transactional_mutation
+    def drive_sequence(self, steps: Sequence[dict], *, collect: bool = True) -> list[dict]:
+        if not isinstance(steps, (list, tuple)) or not steps:
+            raise JointError("drive_sequence needs at least one step")
+        normalized = []
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                raise JointError(f"drive_sequence step {index} must be an object")
+            jid = step.get("joint")
+            if not isinstance(jid, str) or jid not in self.joints:
+                raise JointError(f"drive_sequence unknown joint {jid!r}")
+            n = step.get("steps", 4)
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_DRIVE_STEPS:
+                raise JointError(f"drive_sequence step {index} has invalid steps")
+            start, end = step.get("start", 0.0), step.get("end", 90.0)
+            if self.joints[jid].kind == "prismatic":
+                start = _finite_number(start, "drive start")
+                end = _finite_number(end, "drive end")
+            else:
+                start = _finite_number(start, "drive start")
+                end = _finite_number(end, "drive end")
+            normalized.append((jid, start, end, n, step.get("axis"), step.get("slide"), step.get("slide_y")))
+        frames = []
+        for jid, start, end, n, axis, slide, slide_y in normalized:
+            chunk = self.drive(jid, start, end, n, axis=axis, slide=slide, slide_y=slide_y)
+            frames.extend(chunk if collect else chunk[-1:])
+        return frames
+    _parent_of = _OwnerAssemblyProjection._parent_of
+    _creates_cycle = _OwnerAssemblyProjection._creates_cycle
+    _children = _OwnerAssemblyProjection._children
+    _usd_projection_engine = _OwnerAssemblyProjection._usd_projection_engine
+    _canonical_owner_usda = _OwnerAssemblyProjection._canonical_owner_usda
+    author_usd = _OwnerAssemblyProjection.author_usd
+    usda = _OwnerAssemblyProjection.usda
+    export_usd = _OwnerAssemblyProjection.export_usd
+    world_mesh = _OwnerAssemblyProjection.world_mesh
+    definition = _OwnerAssemblyProjection.definition
+    snapshot = _OwnerAssemblyProjection.snapshot
+
+
+def copy_joint_target(target):
+    return list(target) if isinstance(target, list) else float(target)
 
 
 def _hinge_local() -> pin.SE3:
@@ -1179,6 +1852,9 @@ DEMOS = {
     "multi": demo_multi,
     "gears": demo_gears,
 }
+ALL_DEMOS = DEMOS
+OWNER_DEMOS = {name: ALL_DEMOS[name] for name in ("arm", "multi", "gears")}
+DEMOS = {name: factory for name, factory in ALL_DEMOS.items() if name not in OWNER_DEMOS}
 
 # Named ordered Drive lists for the arm (and reusable patterns).
 MOTION_STUDIES: dict[str, list[dict]] = {
@@ -1194,9 +1870,9 @@ MOTION_STUDIES: dict[str, list[dict]] = {
 
 
 def demo(kind: str) -> Assembly:
-    if kind not in DEMOS:
+    if kind not in ALL_DEMOS:
         raise JointError(f"unknown assembly demo {kind!r}")
-    return DEMOS[kind]()
+    return ALL_DEMOS[kind]()
 
 
 def motion_study(name: str) -> list[dict]:

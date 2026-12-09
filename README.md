@@ -29,10 +29,10 @@ Python 3.12. These two commands were run on Python 3.12.3:
 
 ```bash
 python3 -m pip install -r requirements.txt
-python3 -m pip install 'cadquery-ocp==7.8.1.1.post1'
+python3 -m pip install 'cadquery-ocp-novtk==7.9.3.1.1' 'ezdxf==1.4.3'
 ```
 
-`requirements.txt` pins `usd-brep==1.0.0`, `pin==4.1.0`, and `usd-core==26.8`. Revolve, booleans, fillets, and STEP/STL export import `OCP`. That file does not pin it. `cadquery-ocp` is the binding used for the checks below.
+`requirements.txt` pins `usd-brep==1.0.0`, `pin==4.1.0`, and `usd-core==26.8`. Revolve, booleans, fillets, and STEP/STL export import `OCP`. That file does not pin it. `cadquery-ocp-novtk` is the binding used for the checks below. STEP and DXF export also import `ezdxf`.
 
 ## Quick start
 
