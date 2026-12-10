@@ -64,9 +64,6 @@ jobs:
       CHROME: google-chrome
       FORM_CHROME: google-chrome
       CHROME_PATH: /usr/bin/google-chrome
-      EVIDENCE_DIR: ${{ runner.temp }}/evidence
-      F2_F5_BROWSER_ARTIFACTS: ${{ runner.temp }}/f2-f5-browser
-      NODE_PATH: ${{ runner.temp }}/node/node_modules
     steps:
       - uses: actions/checkout@v4
 
@@ -84,6 +81,11 @@ jobs:
           npm init -y >/dev/null
           npm install playwright@1.61.1 three@0.170.0
           google-chrome --version
+          {
+            echo "NODE_PATH=$RUNNER_TEMP/node/node_modules"
+            echo "EVIDENCE_DIR=$RUNNER_TEMP/evidence"
+            echo "F2_F5_BROWSER_ARTIFACTS=$RUNNER_TEMP/f2-f5-browser"
+          } >> "$GITHUB_ENV"
 
       - name: F1 rows
         if: always()
