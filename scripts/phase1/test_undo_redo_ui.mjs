@@ -126,7 +126,7 @@ test("sketch pattern buttons recompute availability after opening or creating a 
       },
       skpat() { return select; }, Option: function () {}, localized() {}, sketchPatternLabels: {},
       renderBodies() {}, renderMeshBodies() {}, renderMeshTools() {}, updateJointControlDisabledState() {}, updateHistoryButtons() {}, renderPressPullPanel() {},
-      renderHolePanel() {}, renderThreadPanel() {},
+      renderHolePanel() {}, renderThreadPanel() {}, updateInterferenceSelectionControls() {},
       exchangeUI: { setBusy(value) { exchangeBusy.push(value); } },
       kinematicsPanel: null,
     };
