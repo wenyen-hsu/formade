@@ -314,7 +314,7 @@ for (const [suffix, kind, ids, bad] of [
     const h = indexHarness(section("    function filterLabel(", '\n    document.getElementById("selection-all").addEventListener'), {
       selectionLogic: { createState, resolveHits }, filterState: createState({ kinds: registry, enabled_kinds: [] }),
       filterBusy: false, filteredSelection: null, filteredError: null,
-      showSelectionOverlays() {}, highlightFilteredSelection() {},
+      showSelectionOverlays() {}, highlightFilteredSelection() {}, updateInterferenceSelectionControls() {},
       viewportSelectionHits: () => hits,
     });
     vm.runInContext(declaration("async function pickFilteredFromViewport()"), h.context);

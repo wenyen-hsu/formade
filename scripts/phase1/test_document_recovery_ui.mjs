@@ -177,7 +177,7 @@ function openSceneHarness(loaded, failure = null) {
   }
   let open;
   const input = { addEventListener: (_event, listener) => { open = listener; } };
-  const document = { getElementById: (id) => id === "open-document" ? input : {}, querySelectorAll: () => [] };
+  const document = { getElementById: (id) => id === "open-document" ? input : { replaceChildren: () => {} }, querySelectorAll: () => [] };
   const scene = { children: [oldGroup],
     remove(group) { this.children = this.children.filter((item) => item !== group); },
     add(group) { this.children.push(group); },

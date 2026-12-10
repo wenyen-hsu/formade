@@ -416,6 +416,7 @@ test("construction history Replay labels update in both directions without reren
   vm.runInContext([
     indexSource.match(/const constructionPlaneOperations = new Set\(\[[\s\S]*?\]\);/)[0],
     declaration(indexSource, "function setText(element, key, params = {}) {"),
+    `${declaration(indexSource, "const COIL_DERIVED_FIELD = ")};`,
     declaration(indexSource, "function renderHistory(nodes) {"),
     "globalThis.render = renderHistory;",
   ].join("\n"), context);
@@ -784,7 +785,7 @@ test("structured server rejections translate in active panels, timeline edits an
     },
     show(data) { context.current = data; context.renderHistory(data.history); },
   });
-  vm.runInContext([indexSource.match(/const constructionPlaneOperations = new Set\(\[[\s\S]*?\]\);/)[0], ...['function setText(element, key, params = {}) {', 'function setTranslatedAttribute(element, attribute, key, params = {}) {',
+  vm.runInContext([indexSource.match(/const constructionPlaneOperations = new Set\(\[[\s\S]*?\]\);/)[0], `${declaration(indexSource, "const COIL_DERIVED_FIELD = ")};`, ...['function setText(element, key, params = {}) {', 'function setTranslatedAttribute(element, attribute, key, params = {}) {',
     'function setStatus(key, params = {}) {', 'function fieldValue(node, key) {', 'function renderHistory(nodes) {',
     'function clearModelingFailures() {', 'function renderModelingFailure(data) {', 'function surfaceFailure(data, fallback) {', 'async function apply(op, args) {',
     'async function editNode(id, params, rebindFace = false) {'].map((signature) => declaration(indexSource, signature))].join('\n'), context);
@@ -931,7 +932,7 @@ test("path orientation uses its own create and timeline labels independently of 
 
 test("loft history accepts section JSON and rejects malformed text without coercion", () => {
   const context = vm.createContext({});
-  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  vm.runInContext(`${declaration(indexSource, "const COIL_DERIVED_FIELD = ")};\n` + declaration(indexSource, "function collectParams(li, node) {"), context);
   const input = { value: "[[[0,0,0]],[[1,1,5]]]" };
   const row = { querySelector: () => input };
   assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] })),
@@ -946,7 +947,7 @@ test("loft history accepts section JSON and rejects malformed text without coerc
 
 test("ordinary legacy profile edits do not implicitly opt into region selection", () => {
   const context = vm.createContext({ fieldValue: (node, key) => node.params[key] });
-  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  vm.runInContext(`${declaration(indexSource, "const COIL_DERIVED_FIELD = ")};\n` + declaration(indexSource, "function collectParams(li, node) {"), context);
   const node = { op: "sketch_extrude", editable: ["distance", "region_ids", "result_mode"], params: { distance: 2 } };
   const row = { querySelector(selector) {
     assert.equal(selector, '[data-field="distance"]');
@@ -1772,7 +1773,7 @@ test("locale changes preserve inputs, model, and camera and persist locale only"
 
 test("history lists and nested arrays use JSON instead of three numeric vector fields", () => {
   const context = vm.createContext({});
-  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  vm.runInContext(`${declaration(indexSource, "const COIL_DERIVED_FIELD = ")};\n` + declaration(indexSource, "function collectParams(li, node) {"), context);
   const edges = [[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 10, 0]]];
   for (const [key, original] of [["edges", edges], ["boundary_curve_ids", []], ["curve_ids", ["a", "b", "c"]]]) {
     const node = { op: "surface_patch", params: { [key]: original }, editable: [key] };
@@ -1791,6 +1792,7 @@ test("absent optional timeline fields render blank and replay omits only the abs
   const context = vm.createContext({ historyParameterDefaults: {} });
   vm.runInContext([
     declaration(indexSource, "function fieldValue(node, key) {"),
+    `${declaration(indexSource, "const COIL_DERIVED_FIELD = ")};`,
     declaration(indexSource, "function collectParams(li, node) {"),
   ].join("\n"), context);
   const node = { op: "sweep", params: {}, editable: ["radius"] };

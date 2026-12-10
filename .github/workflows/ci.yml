@@ -32,6 +32,12 @@ jobs:
       - name: Viewer check
         run: python3 scripts/phase1/viewer.py --check
 
+      # The remaining .mjs files drive a real browser or need Playwright, which CI does not install.
+      - name: UI unit tests
+        run: |
+          node --test $(ls scripts/phase*/*.mjs scripts/phase1/static/*.test.js \
+            | grep -v -E '_browser\.mjs$|/(test_f1_rows_ui|test_form_f4_rows_ui|test_sketch_tools_ui)\.mjs$')
+
       - name: Viewer smoke
         run: |
           python3 scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open &

@@ -107,6 +107,7 @@ function harness(names) {
     threadCalloutReadout: get("thread-callout"), filterBusy: false, filteredError: null,
     filteredSelection: null, meshOperationStatus: null, meshImportStatus: null,
     setWorkbenchBusy(value) { context.workbenchBusy = value; },
+    updateInterferenceSelectionControls() {},
     setStatus(key, params) { context.status = { key, params }; },
     show(payload) { context.current = payload; },
     highlightFilteredSelection() {},
