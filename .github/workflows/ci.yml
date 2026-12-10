@@ -24,7 +24,6 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install -r requirements.txt
-          python3 -m pip install 'cadquery-ocp-novtk==7.9.3.1.1' 'ezdxf==1.4.3'
 
       - name: Harness
         run: python3 scripts/phase0/harness.py
