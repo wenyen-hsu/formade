@@ -44,7 +44,16 @@ def polygons(source, *, max_faces):
     lines = source.decode("ascii").splitlines()
     if len(lines) < 4 or lines[-1].strip() != "End-of-ACIS-data":
         raise ValueError("SAT is missing End-of-ACIS-data")
-    if float(lines[2].split()[0]) != 1:
+    # The reader expects units and tolerances alone on the third line. Some exporters
+    # put them at the end of the second line instead, so the third line is already an
+    # entity record; say that instead of misreporting the file's units.
+    try:
+        units, _resabs, _resnor = (float(value) for value in lines[2].split())
+    except ValueError:
+        raise ValueError(
+            "SAT header layout is not supported: units and tolerances must be on the third line"
+        ) from None
+    if units != 1:
         raise ValueError("SAT import requires millimetre units")
     body, = load(lines)
     lump = _one(body.lumps(), "SAT import requires one lump")

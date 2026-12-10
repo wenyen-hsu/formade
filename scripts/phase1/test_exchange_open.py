@@ -226,6 +226,23 @@ class ExchangeOpenTests(unittest.TestCase):
     def test_sat(self):
         self.check_solid("sat-open.sat")
 
+    @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "optional ezdxf SAT reader")
+    def test_sat_header_rejections_name_the_real_cause(self):
+        reader = viewer.SESSION.dag.safe._solid_format_reader("sat_import")
+        lines = (FIXTURES / "sat-open.sat").read_bytes().decode("ascii").splitlines()
+        self.assertEqual(lines[2].split()[0], "1")
+
+        def rejection(header):
+            source = "\n".join([lines[0], *header, *lines[3:]]).encode("ascii") + b"\n"
+            with self.assertRaises(ValueError) as caught:
+                list(reader.polygons(source, max_faces=64))
+            return str(caught.exception)
+
+        # Millimetre file whose exporter put units and tolerances on the second line.
+        self.assertIn("header layout", rejection([lines[1] + " " + lines[2]]))
+        inches = " ".join(["25.4", *lines[2].split()[1:]])
+        self.assertEqual(rejection([lines[1], inches]), "SAT import requires millimetre units")
+
     @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_ASSIMP"), "optional Assimp executable")
     def test_fbx(self):
         self.check_solid("fbx-open.fbx")
