@@ -60,7 +60,7 @@ or triangulation does not by itself qualify the planned representation.
 |---|---|
 | CMD-F7-FORMAT-OPEN-123D | `.123dx`; no licensed versioned cube fixture. Autodesk 123D Design is discontinued; archive extraction is not a native geometry/history decoder. Needs a lawful legacy author/translator and a geometry reader. |
 | CMD-F7-FORMAT-OPEN-ALIAS | `.wire`; no licensed versioned cube fixture or native Alias wire reader in OCCT. Needs Autodesk Alias or a licensed Alias Wire translator. |
-| CMD-F7-FORMAT-OPEN-AUTOCAD-DWG | Native DWG with the planned two mm entities/layers not provisioned. GNU LibreDWG provides open DWG/DXF conversion; this host could not build 0.13.4 (`configure: error: pkg-config not found`), and no converter is wired into Open. Not inherently dependent on proprietary software. |
+| CMD-F7-FORMAT-OPEN-AUTOCAD-DWG | No longer blocked: Open converts DWG through the bundled GNU LibreDWG 0.14 (`autocad_dwg-open.dwg`, tests in `test_f7_format_exchange.py`). Source tests need `CAD_WORKBENCH_LIBREDWG` pointing at a 0.14 build; LibreDWG 0.15 output is rejected by the strict JSON parser. |
 | CMD-F7-FORMAT-OPEN-CATIA-V5 | `.CATPart`; no redistributable cube with writer release and native revision established. Needs CATIA V5 or a licensed native CATIA translator for the planned B-Rep. STEP exported from it does not cover this row. |
 | CMD-F7-FORMAT-OPEN-FUSION-DESIGN-F3D | `.f3d`; no redistributable native Fusion archive or independent geometry reader. Needs licensed Fusion export/translation; unpacking or opening a STEP substitute is not native open. |
 | CMD-F7-FORMAT-OPEN-FUSION-TEMPLATE-F3Z | `.f3z`; no licensed two-occurrence archive with all referenced native designs. Needs Fusion and resolution of archived links, placements, and the underlying F3D documents. |
@@ -78,6 +78,28 @@ or triangulation does not by itself qualify the planned representation.
 | CMD-F7-FORMAT-OPEN-SOLIDWORKS | `.sldprt`; no licensed versioned SolidWorks cube. Needs SolidWorks or a licensed part translator; preview meshes and STEP are not native import. |
 | CMD-F7-FORMAT-OPEN-TSM | `.tsm`; no lawful versioned sample or qualified reader for its T-spline data. Needs a compatible licensed Autodesk/T-Splines author/translator plus validation of the resulting geometry. |
 | CMD-F7-FORMAT-OPEN-TSS | `.tss`; no licensed versioned Fusion/Form-compatible T-spline scene with the planned 4×4 cage, and no editable T-spline cage/evaluation backend on this base. Needs lawful compatible authoring/reader and the Form foundation; an evaluated mesh alone cannot qualify. |
+
+## Current behaviour of the blocked rows (2026-12-10)
+
+The other 19 rows above are **not supported, by decision**. Open routes on the file
+extension only: a suffix outside the supported set is rejected with HTTP 400
+`unsupported exchange format` before any byte of the file is interpreted, and the
+session and last saved bytes stay unchanged. The acceptance condition for these rows
+is that clean rejection, not a successful open. Supporting any of them would need a
+licensed translator and is a separate product decision.
+
+Because the content is never read, a genuine vendor file cannot behave differently
+from a placeholder with the same suffix. This was confirmed on the notarized macOS
+build with real exports of a 25.4 mm cube: Parasolid `.x_t` and JT `.jt` (Onshape),
+F3D `.f3d` and text SMT `.smt` (Autodesk Fusion). All four returned the same 400 with
+state and saved bytes unchanged. Those exports are not committed; no lawful sample
+was obtained for the remaining 15 suffixes, which are covered by the same
+extension check and the placeholder rejection tests.
+
+ACIS SAT is supported only for the subset listed in the fixtures table, and the reader
+expects units and tolerances alone on the third header line. Exporters that put them
+at the end of the second line (Onshape does) are rejected with
+`SAT header layout is not supported`, not with a units error.
 
 ## Reproduce
 
