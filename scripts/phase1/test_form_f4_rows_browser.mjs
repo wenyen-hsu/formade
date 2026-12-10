@@ -246,9 +246,17 @@ async function key(key, code = key, windowsVirtualKeyCode, modifiers = 0) {
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
 }
 
+// Select-all is Ctrl+A on Linux and Windows but Cmd+A on macOS, where Chrome also needs the editing command named.
+async function selectAll() {
+  const mac = process.platform === "darwin";
+  const params = { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: mac ? 4 : 2 };
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...params, ...(mac ? { commands: ["selectAll"] } : {}) });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+}
+
 async function type(selector, value) {
   await click(selector);
-  await key("a", "KeyA", 65, 2);
+  await selectAll();
   await cdp.send("Input.insertText", { text: value });
   await key("Tab", "Tab", 9);
   assert.equal((await snapshot(selector)).value, value, `Typed panel value ${selector}`);

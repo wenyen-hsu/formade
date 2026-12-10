@@ -53,3 +53,58 @@ jobs:
           kill "$(cat /tmp/viewer.pid)" || true
           wait "$(cat /tmp/viewer.pid)" || true
           test "$ok" = 1
+
+  # The UI tests that drive a real Chrome. They are slow, so they run beside the main job.
+  browser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHON: python3
+      FORM_PYTHON: python3
+      CHROME: google-chrome
+      FORM_CHROME: google-chrome
+      CHROME_PATH: /usr/bin/google-chrome
+      EVIDENCE_DIR: ${{ runner.temp }}/evidence
+      F2_F5_BROWSER_ARTIFACTS: ${{ runner.temp }}/f2-f5-browser
+      NODE_PATH: ${{ runner.temp }}/node/node_modules
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt pytest
+          mkdir -p "$RUNNER_TEMP/node" && cd "$RUNNER_TEMP/node"
+          npm init -y >/dev/null
+          npm install playwright@1.61.1 three@0.170.0
+          google-chrome --version
+
+      - name: F1 rows
+        if: always()
+        run: node --test scripts/phase1/test_f1_rows_ui.mjs
+
+      - name: Sketch tools
+        if: always()
+        run: node --test scripts/phase1/test_sketch_tools_ui.mjs
+
+      - name: Form F4 rows (UI)
+        if: always()
+        run: node --test scripts/phase1/test_form_f4_rows_ui.mjs
+
+      - name: F2-F5 rows (browser)
+        if: always()
+        run: node --test scripts/phase1/test_f2_f5_rows_browser.mjs
+
+      - name: Form F4 rows (browser)
+        if: always()
+        run: node --test scripts/phase1/test_form_f4_rows_browser.mjs
+
+      - name: Form F4 r2 rows (browser)
+        if: always()
+        run: node --test scripts/phase1/test_form_f4_r2_rows_browser.mjs
