@@ -2950,7 +2950,10 @@ class Session:
                 raise ValueError("host hole reference does not belong to the selected component body")
             params = copy.deepcopy(node["params"])
             if node.get("query"):
-                resolved = self.dag.safe.resolve_surface_query(prefix.bodies[target], node["query"])
+                resolved = self.dag.safe.resolve_surface_query(
+                    prefix.bodies[target], node["query"],
+                    placement_offset=node["params"].get("placement_offset", (0.0, 0.0)),
+                )
                 params["origin"] = resolved["point"]
                 params["direction"] = [-value for value in resolved["normal"]]
             point, axis = _catalog.hole_frame(

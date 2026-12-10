@@ -368,6 +368,47 @@ class F7FormatExchangeTests(unittest.TestCase):
         self.catalog_reject({**data, "id": "BAD", "entry_id": "missing"}, "source unavailable")
         self.assertIs(session.component_bodies["HOST"], host)
 
+    def test_insert_fastener_follows_hole_placement_offset(self):
+        self.api("/api/session/apply", {"op": "box", "args": {
+            "origin": [0, 0, 0], "length": 30, "width": 30, "height": 25,
+        }})
+        session = viewer.SESSION
+        top = next(row for row in session.dag.mesh["face_surfaces"] if row.get("normal", [0, 0, 0])[2] == 1)
+        self.api("/api/session/select", {"kind": "face", "id": top["id"], "point": [15, 10, 25]})
+        self.api("/api/session/apply", {"op": "hole", "args": {
+            "diameter": 6.4, "depth": 25, "placement_offset": [3, 4],
+        }})
+        hole_id = session.dag.order[-1]
+        self.assertEqual(session.dag.nodes[hole_id].params["placement_offset"], [3, 4])
+        bores = []
+        explorer = TopExp_Explorer(session.dag.body.raw, TopAbs_FACE)
+        while explorer.More():
+            surface = BRepAdaptor_Surface(TopoDS.Face_s(explorer.Current()))
+            if surface.GetType() == GeomAbs_Cylinder:
+                bores.append(surface.Cylinder().Axis().Location())
+            explorer.Next()
+        bore, = bores
+        self.assertNotEqual((round(bore.X(), 9), round(bore.Y(), 9)), (15, 10))
+        self.api("/api/session/select", {"kind": "face", "id": 0})
+        self.api("/api/assembly", {"action": "capture_component", "id": "HOST"})
+        self.api("/api/assembly", {
+            "action": "insert_catalog_component", "catalog_id": "iso4017-dimensions",
+            "version": "2022.1", "source": "standard-dimension table",
+            "entry_id": "ISO-4017-M6x20", "id": "SCREW", "host_component": "HOST", "hole_id": hole_id,
+        })
+        shanks = []
+        explorer = TopExp_Explorer(session.component_bodies["SCREW"].raw, TopAbs_FACE)
+        while explorer.More():
+            surface = BRepAdaptor_Surface(TopoDS.Face_s(explorer.Current()))
+            if surface.GetType() == GeomAbs_Cylinder:
+                shanks.append(surface.Cylinder().Axis().Location())
+            explorer.Next()
+        shank, = shanks
+        self.assertAlmostEqual(shank.X(), bore.X(), places=9)
+        self.assertAlmostEqual(shank.Y(), bore.Y(), places=9)
+        self.assertEqual(shank.Z(), 25)
+        self.assert_catalog_roundtrip()
+
     def test_cmd_f7_manufacturer_supplier_components_mock(self):
         self.assert_catalog_provenance()
         self.api("/api/session/apply", {"op": "box", "args": {"length": 10, "width": 10, "height": 10}})
