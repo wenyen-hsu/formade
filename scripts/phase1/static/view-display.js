@@ -13,7 +13,7 @@
   };
   const DIRECTIONS = {front:[0,0,1], top:[0,1,0], right:[1,0,0], iso:[1,.7,1.15]};
   const finite3 = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
-  function visibleBounds(model) {
+  function visibleBounds(model, sketchBounds) {
     const points = [];
     const hidden = new Set(model?.configuration_aspects?.active?.hidden || []);
     const selection=model?.filtered_selection;
@@ -43,6 +43,7 @@
       for(const body of Object.values(model?.mesh_bodies || {}))if(!hidden.has(body.id))points.push(...(body.bbox?[body.bbox.min,body.bbox.max]:body.vertices));
       for(const body of model?.assembly?.parts || [])if(!hidden.has(body.id)&&body.bbox)points.push(body.bbox.min,body.bbox.max);
       for(const form of model?.forms || [])points.push(...form.cage.vertices);
+      if (sketchBounds) points.push(sketchBounds.min, sketchBounds.max);
     }
     if(!points.length)return {min:[-1,-1,-1],max:[1,1,1]};
     return points.reduce((b,p)=>({min:b.min.map((v,i)=>Math.min(v,p[i])),max:b.max.map((v,i)=>Math.max(v,p[i]))}),{min:[...points[0]],max:[...points[0]]});
@@ -94,6 +95,22 @@
       if (p.near) {camera.near=p.near;camera.far=p.far;}
       camera.lookAt(controls.target);camera.updateProjectionMatrix();controls.enableDamping=true;
     }
+    function restoreCamera(p) {
+      const {min,max} = getBounds();
+      const direction = p.target.map((v,i)=>v-p.position[i]);
+      const length = Math.hypot(...direction);
+      let nearest = 0, farthest = 0;
+      for (let i = 0; i < 3; i++) {
+        const component = direction[i]/length;
+        const a = (min[i]-p.position[i])*component, b = (max[i]-p.position[i])*component;
+        nearest += Math.min(a,b);
+        farthest += Math.max(a,b);
+      }
+      apply({...p,
+        near:nearest>0 ? Math.min(camera.near,nearest*.95) : camera.near,
+        far:Math.max(camera.far,farthest*1.05),
+      });
+    }
     function fit(preset=state.preset) {
       const direction=camera.position.toArray().map((v,i)=>v-controls.target.toArray()[i]);
       apply(pose(getBounds(),preset,camera.aspect,camera.fov,direction));
@@ -108,7 +125,7 @@
     controls.addEventListener("end",()=>{persist();});
     ui.applyTranslations();visibility();
     return {
-      sync() {visibility();if(first&&state.camera)apply(state.camera);else if(state.fitted)fit();first=false;},
+      sync() {visibility();if(first&&state.camera)restoreCamera(state.camera);else if(state.fitted)fit();first=false;},
       refresh:visibility,
       update() {if(!state.preset)controls.update();},
       snapshot() {return {...state,camera:cameraState(),objects:Object.fromEntries(Object.entries(getObjects()).map(([key,objects])=>[key,objects.map(o=>o.visible)]))};},

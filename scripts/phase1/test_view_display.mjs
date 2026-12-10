@@ -27,15 +27,15 @@ test("mounted display update errors remain visible to the caller",()=>{
   assert.throws(()=>vm.runInNewContext(`${renderSource}\nrenderScene();`,context),error=>error===failure);
   assert.equal(paints,0);
 });
-function fixture(storage={getItem:()=>null,setItem(){}}) {
+function fixture(storage={getItem:()=>null,setItem(){}}, viewBounds=bounds) {
   const nodes=Object.fromEntries(Object.keys(View.LABELS).map(key=>["view-"+key,{listeners:{},addEventListener(k,fn){this.listeners[k]=fn;}}]));
   const document={getElementById:id=>nodes[id]};
   const window={};vm.runInNewContext(readFileSync(new URL("./static/ui-i18n.js",import.meta.url),"utf8"),{window});
-  const camera={position:vector([20,20,20]),up:vector([0,1,0]),aspect:1,fov:45,lookAt(){},updateProjectionMatrix(){}};
+  const camera={position:vector([20,20,20]),up:vector([0,1,0]),aspect:1,fov:45,near:.01,far:100,lookAt(){},updateProjectionMatrix(){}};
   const controls={target:vector([5,5,5]),listeners:{},update(){},addEventListener(k,fn){this.listeners[k]=fn;}};
   const objects={grid:[{}],planes:[{},{},{}],cage:[{},{},{}]};
   const surface={visible:true};let cageVisibility;
-  const ui=View.mount({document,ui:window.WorkbenchUI,storage,camera,controls,getObjects:()=>objects,getBounds:()=>bounds,setCageVisible:v=>{cageVisibility=v;}});
+  const ui=View.mount({document,ui:window.WorkbenchUI,storage,camera,controls,getObjects:()=>objects,getBounds:()=>viewBounds,setCageVisible:v=>{cageVisibility=v;}});
   return {nodes,objects,surface,camera,controls,ui,messages:window.WorkbenchUI,cageVisibility:()=>cageVisibility};
 }
 test("view controls use the existing bilingual namespace",()=>{
@@ -56,6 +56,26 @@ test("visibility and camera persist locally across mounts, including newly rende
   const second=fixture(storage);second.ui.sync();assert.equal(second.ui.snapshot().cage,false);assert.deepEqual(second.ui.snapshot().camera,f.ui.snapshot().camera);
   second.objects.cage.push({visible:true});second.ui.sync();assert.ok(second.objects.cage.every(o=>!o.visible));assert.deepEqual([...data.keys()],[View.KEY]);
 });
+for (const control of ["front", "fit"]) {
+  test(`${control} keeps a wide 3D sketch within the clipping planes after reload`, () => {
+    const sketch = {min:[-1000,-150,0],max:[1000,150,0]};
+    const data = new Map(), storage = {getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+    const first = fixture(storage, View.visibleBounds({bodies:[]}, sketch));
+    first.nodes[`view-${control}`].listeners.click();
+    const saved = first.ui.snapshot().camera;
+    const direction = saved.target.map((v,i)=>v-saved.position[i]);
+    const length = Math.hypot(...direction);
+    const depths = [sketch.min, sketch.max].map(point=>point.reduce(
+      (depth,v,i)=>depth+(v-saved.position[i])*direction[i]/length, 0));
+    assert.ok(depths.every(depth=>first.camera.near<depth&&depth<first.camera.far));
+
+    const reloaded = fixture(storage, sketch);
+    assert.ok(depths.every(depth=>depth>reloaded.camera.far));
+    reloaded.ui.sync();
+    assert.deepEqual(reloaded.ui.snapshot().camera, saved);
+    assert.ok(depths.every(depth=>reloaded.camera.near<depth&&depth<reloaded.camera.far));
+  });
+}
 test("front/top/right/iso camera poses have deterministic target, direction, up and enclosing fit",()=>{
   for(const preset of Object.keys(View.DIRECTIONS)){
     const p=View.pose(bounds,preset);assert.deepEqual(p.target,[5,5,5]);assert.deepEqual(p.up,preset==="top"?[0,0,-1]:[0,1,0]);
@@ -84,6 +104,19 @@ test("malformed or unavailable browser storage falls back safely without documen
   for(const raw of [null,"{",'[]','{"grid":"false","camera":{"position":[0,0,0]}}'])assert.equal(View.load({getItem:()=>raw}).grid,true);
   const f=fixture({getItem(){throw Error("denied");},setItem(){throw Error("denied");}});
   assert.doesNotThrow(()=>f.nodes["view-fit"].listeners.click());assert.equal(f.ui.snapshot().grid,true);
+});
+
+test("sketch Fit frames rendered geometry without changing Look at selection precedence", () => {
+  const sketch = {min:[-20,-12,0],max:[60,24,0]};
+  const solid = {id:"body", bbox:{min:[0,0,1],max:[10,10,10]}};
+  const empty = {bodies:[]};
+  assert.deepEqual(View.visibleBounds(empty, sketch), sketch);
+  assert.deepEqual(View.pose(View.visibleBounds(empty, sketch), "front").target, [20,6,0]);
+  assert.deepEqual(View.visibleBounds({bodies:[solid]}, sketch), {min:sketch.min,max:[60,24,10]});
+  assert.deepEqual(View.visibleBounds({bodies:[solid],filtered_selection:{kind:"body",id:solid.id}}, sketch), solid.bbox);
+  assert.deepEqual(View.visibleBounds({filtered_selection:{points3:[[35,5,0],[40,5,0]]}}, sketch),
+    {min:[35,5,0],max:[40,5,0]});
+  assert.deepEqual(View.visibleBounds(empty, null), {min:[-1,-1,-1],max:[1,1,1]});
 });
 
 test("creased surface normals split into fans without changing triangle coordinates or input mesh",()=>{
