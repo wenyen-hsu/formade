@@ -54,10 +54,20 @@ jobs:
           wait "$(cat /tmp/viewer.pid)" || true
           test "$ok" = 1
 
-  # The UI tests that drive a real Chrome. They are slow, so they run beside the main job.
+  # The UI tests that drive a real Chrome. They are slow, so each file runs as its own job beside the main one.
   browser-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - test_f1_rows_ui
+          - test_sketch_tools_ui
+          - test_form_f4_rows_ui
+          - test_f2_f5_rows_browser
+          - test_form_f4_rows_browser
+          - test_form_f4_r2_rows_browser
     env:
       PYTHON: python3
       FORM_PYTHON: python3
@@ -71,12 +81,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt pytest
+          python3 -m pip install -r requirements.txt -r requirements-dev.txt
           mkdir -p "$RUNNER_TEMP/node" && cd "$RUNNER_TEMP/node"
           npm init -y >/dev/null
           npm install playwright@1.61.1 three@0.170.0
@@ -87,26 +99,10 @@ jobs:
             echo "F2_F5_BROWSER_ARTIFACTS=$RUNNER_TEMP/f2-f5-browser"
           } >> "$GITHUB_ENV"
 
-      - name: F1 rows
-        if: always()
-        run: node --test scripts/phase1/test_f1_rows_ui.mjs
+      # This file checks the native OCCT path and refuses to start when usd-brep is importable.
+      - name: Remove usd-brep
+        if: matrix.file == 'test_f2_f5_rows_browser'
+        run: python3 -m pip uninstall -y usd-brep
 
-      - name: Sketch tools
-        if: always()
-        run: node --test scripts/phase1/test_sketch_tools_ui.mjs
-
-      - name: Form F4 rows (UI)
-        if: always()
-        run: node --test scripts/phase1/test_form_f4_rows_ui.mjs
-
-      - name: F2-F5 rows (browser)
-        if: always()
-        run: node --test scripts/phase1/test_f2_f5_rows_browser.mjs
-
-      - name: Form F4 rows (browser)
-        if: always()
-        run: node --test scripts/phase1/test_form_f4_rows_browser.mjs
-
-      - name: Form F4 r2 rows (browser)
-        if: always()
-        run: node --test scripts/phase1/test_form_f4_r2_rows_browser.mjs
+      - name: Run
+        run: node --test scripts/phase1/${{ matrix.file }}.mjs
