@@ -1902,3 +1902,9 @@ test("analysis section-normal rejection uses the localized structured reason", (
   assert.deepEqual(JSON.parse(JSON.stringify(context.failureReason(new Error("section normal must be nonzero")))),
     { $message: "nativeAnalysis.section_normal_nonzero" });
 });
+
+test("Create toolbar offers the cylinder and sphere primitives with localized labels", () => {
+  for (const [op, key] of [["cylinder", "workbench.cylinder"], ["sphere", "workbench.sphere"]]) {
+    assert.match(indexSource, new RegExp(`<button data-op="${op}" data-i18n-title="${key}"[^>]*>.*?<span data-i18n="${key}">`));
+  }
+});
