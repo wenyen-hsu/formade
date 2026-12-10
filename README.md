@@ -18,10 +18,10 @@ Built with Grok Build and Devin. Grok Build is the main partner on this project;
 
 Commits and pull requests do not contain the name "Grok Build". These are the records in the repository:
 
-- Of the 26 commits on `main`, 25 list wenyen-hsu as the author. One is authored by Cursor Agent: [8a7c418](https://github.com/wenyen-hsu/formade/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b) adds chamfer, Pin-Slot, and Planar joints, plus `docs/fusion-design-composition.md`. That commit is also `cursor/fusion-design-match-c7ab`.
-- Other `cursor/*` branches point at commits that are already on `main` and list wenyen-hsu as the author. Example: [61ef925](https://github.com/wenyen-hsu/formade/commit/61ef925cfd7a6e30ac4b687663d0f62277cd7c81) on `cursor/design-modeling-v1-7e84` (loft, hole, patterns, spline, ball joint).
-- Devin AI authored the commits on `devin/*` (453 commits). Those commits are not on `main`. Example: [57460e9](https://github.com/wenyen-hsu/formade/commit/57460e928966d3b98b94cb8fc41707496d562cf8) on `devin/1795190551-cad-workbench`. Open pull requests from those branches include [#1](https://github.com/wenyen-hsu/formade/pull/1). [#6](https://github.com/wenyen-hsu/formade/pull/6) and [#7](https://github.com/wenyen-hsu/formade/pull/7) merged into `devin/1795193440-macos-integration`, not into `main`.
-- The initial commit [119e0d9](https://github.com/wenyen-hsu/formade/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) records Claude as a co-author. That is separate from Grok Build and Devin.
+- `main` has 391 commits that are not merges (`git shortlog -sn --no-merges main`, 2026-12-10): Devin AI 353, wenyen-hsu 31, Cursor Agent 1, and 6 from two other contributors.
+- The Cursor Agent commit is [8a7c418](https://github.com/wenyen-hsu/formade/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b). It adds chamfer, Pin-Slot, and Planar joints, plus `docs/fusion-design-composition.md`.
+- Devin AI authored the commits on the `devin/*` branches. They reached `main` on 2026-12-10 through [#75](https://github.com/wenyen-hsu/formade/pull/75), which merged the stacked branches in one step.
+- The initial commit [119e0d9](https://github.com/wenyen-hsu/formade/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) records Claude as a co-author, and so do 7 later commits. That is separate from Grok Build and Devin.
 
 ## Install
 
@@ -59,7 +59,22 @@ Only what the code on `main` does. The point of this tree is a modeler you can r
 - **Open-chain joints you can drive.** Rigid, revolute, slider, cylindrical, pin-slot, planar, and ball. The file records UsdPhysics joints. Motion is Pinocchio forward kinematics, not PhysX and not contact. Joint limits stop the drive. A gear-style motion link applies a ratio. Closed loops are refused. Multi commits the current body as a named part. Arm plus Sequence runs the `arm_reach` study.
 - **Export.** STEP and STL go through OCCT with a volume round-trip (`POST /api/export`). USD writes the open-chain assembly with UsdPhysics joints.
 
-`scripts/phase0/harness.py` and `python3 scripts/phase1/viewer.py --check` cover those paths.
+Added by the 2026-12-10 merge. Each area has its own test modules under `scripts/`; `usage.md` has the operator detail.
+
+- **Holes and threads.** Simple, counterbore, and countersink holes placed on a selected face, with tapped and modeled threads.
+- **More solid features.** Coil, pipe, rib, web, pattern on path, draft, split, and body combine (join, cut, intersect).
+- **3D sketch, surfaces, and forms.** 3D sketch curves, surface patch and modify commands, and editable T-spline forms that convert to B-rep.
+- **Sheet metal.** Rules, flanges, fold and unfold, rip, and corner relief.
+- **Mesh bodies.** Insert a mesh, run mesh commands on it, and select by body or face with selection filters.
+- **Configurations.** Parameter and feature columns, suppression, visibility, materials, and reusable theme tables.
+- **Assembly extras.** Contact sets, static interference inspection, and catalog fasteners placed on a host hole.
+- **Documents.** Saved documents carry an integrity check and are verified on open. Undo and redo persist, and a last-saved backup can be recovered.
+- **Open other formats.** STEP, IGES, STL, OBJ, Rhino `.3dm`, DXF, and DWG, plus a planar subset of ACIS `.sat`. FBX needs an Assimp executable; DWG needs LibreDWG 0.14. Proprietary CAD formats are rejected by file extension; [`docs/legal-sample-import.md`](docs/legal-sample-import.md) lists them.
+- **More export formats.** OBJ, 3MF, IGES, USDZ, FBX, SAT, and DXF, in addition to STEP, STL, and USD.
+- **macOS app.** `packaging/macos/build.sh` builds an Apple Silicon app for macOS 14 or later. No prebuilt download is published. See [`packaging/macos/README.md`](packaging/macos/README.md).
+- **Local MCP server.** Four read-only tools let an AI client query the open model. See [`docs/local-mcp.md`](docs/local-mcp.md).
+
+`scripts/phase0/harness.py` and `python3 scripts/phase1/viewer.py --check` are the two checks CI runs.
 
 ## Architecture
 
@@ -111,7 +126,7 @@ Easier local modeling that is already on `main` is listed under Features. Items 
 |---|---|
 | Grok integration, so a person can ask for a modeling step in plain language. Nothing in this tree calls the Grok or xAI API. | 規劃中 |
 
-Still out of scope for this tree, per [`docs/next-plan.md`](docs/next-plan.md): contact, PhysX, FEA, sheet metal, CAM, drawings, and Fusion `.f3d`.
+Not in this tree: contact physics, PhysX, FEA, CAM, drawings, and opening proprietary CAD files such as Fusion `.f3d`.
 
 ## License
 

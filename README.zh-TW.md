@@ -18,10 +18,10 @@
 
 Commit 與 pull request 裡沒有出現「Grok Build」這幾個字。Repo 裡看得到的紀錄如下：
 
-- `main` 上 26 個 commit 裡，25 個作者是 wenyen-hsu。另一個作者是 Cursor Agent：[8a7c418](https://github.com/wenyen-hsu/formade/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b) 加入倒角、Pin-Slot、Planar 關節，以及 `docs/fusion-design-composition.md`。這個 commit 就是分支 `cursor/fusion-design-match-c7ab`。
-- 其他 `cursor/*` 分支指向已經在 `main` 上、作者仍是 wenyen-hsu 的 commit。例子：[61ef925](https://github.com/wenyen-hsu/formade/commit/61ef925cfd7a6e30ac4b687663d0f62277cd7c81) 在 `cursor/design-modeling-v1-7e84`（放樣、孔、陣列、spline、球關節）。
-- Devin AI 撰寫 `devin/*` 上的 commit（453 個）。這些 commit 不在 `main`。例子：[57460e9](https://github.com/wenyen-hsu/formade/commit/57460e928966d3b98b94cb8fc41707496d562cf8)，分支 `devin/1795190551-cad-workbench`。從這些分支開出的 pull request 包含 [#1](https://github.com/wenyen-hsu/formade/pull/1)。[#6](https://github.com/wenyen-hsu/formade/pull/6) 與 [#7](https://github.com/wenyen-hsu/formade/pull/7) 合進 `devin/1795193440-macos-integration`，沒有合進 `main`。
-- 初始 commit [119e0d9](https://github.com/wenyen-hsu/formade/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) 記錄 Claude 為共同作者。這與 Grok Build、Devin 是分開的紀錄。
+- `main` 上不含合併的 commit 共 391 個（`git shortlog -sn --no-merges main`，2026-12-10）：Devin AI 353 個、wenyen-hsu 31 個、Cursor Agent 1 個，另外兩位貢獻者共 6 個。
+- Cursor Agent 的那個 commit 是 [8a7c418](https://github.com/wenyen-hsu/formade/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b)，加入倒角、Pin-Slot、Planar 關節，以及 `docs/fusion-design-composition.md`。
+- Devin AI 撰寫 `devin/*` 分支上的 commit。這些 commit 在 2026-12-10 透過 [#75](https://github.com/wenyen-hsu/formade/pull/75) 一次合進 `main`。
+- 初始 commit [119e0d9](https://github.com/wenyen-hsu/formade/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) 記錄 Claude 為共同作者，之後另有 7 個 commit 也是。這與 Grok Build、Devin 是分開的紀錄。
 
 ## 安裝
 
@@ -59,7 +59,22 @@ python3 scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open
 - **可驅動的開鏈關節。** Rigid、revolute、slider、cylindrical、pin-slot、planar、ball。檔案寫入 UsdPhysics 關節。運動是 Pinocchio 正向運動學，不是 PhysX，也沒有接觸。關節限制會讓驅動停下。齒輪式的 motion link 套用一個比例。閉環會被拒絕。Multi 把目前的實體存成具名零件。Arm 加上 Sequence 會跑 `arm_reach` 運動研究。
 - **匯出。** STEP 與 STL 走 OCCT，並做體積往返（`POST /api/export`）。USD 寫出帶 UsdPhysics 關節的開鏈組裝。
 
-`scripts/phase0/harness.py` 與 `python3 scripts/phase1/viewer.py --check` 涵蓋這些路徑。
+以下是 2026-12-10 那次合併帶進來的。每一塊在 `scripts/` 下都有自己的測試模組；操作細節在 `usage.md`。
+
+- **孔與螺紋。** 在選取的面上打一般孔、沉頭孔、錐孔，可攻牙，也可建出實體螺紋。
+- **更多實體特徵。** 線圈、管、肋、腹板、沿路徑陣列、拔模、分割，以及實體合併（join、cut、intersect）。
+- **3D 草圖、曲面與 Form。** 3D 草圖曲線、曲面補面與修改指令，以及可編輯、可轉成 B-rep 的 T-spline 形體。
+- **鈑金。** 規則、凸緣、摺疊與展開、裂口、轉角釋放。
+- **網格實體。** 插入網格、對它執行網格指令，並用選取過濾器選實體或面。
+- **組態。** 參數欄與特徵欄、抑制、可見性、材質，以及可重複使用的主題表。
+- **組裝的其他功能。** 接觸組、靜態干涉檢查，以及把型錄扣件放到主體的孔上。
+- **文件。** 存檔帶完整性檢查，開檔時驗證。復原與重做會保存，也能救回上次存檔的備份。
+- **開啟其他格式。** STEP、IGES、STL、OBJ、Rhino `.3dm`、DXF、DWG，以及 ACIS `.sat` 的平面子集。FBX 需要 Assimp 執行檔；DWG 需要 LibreDWG 0.14。專有 CAD 格式依副檔名拒絕，清單在 [`docs/legal-sample-import.md`](docs/legal-sample-import.md)。
+- **更多匯出格式。** 除了 STEP、STL、USD，還有 OBJ、3MF、IGES、USDZ、FBX、SAT 與 DXF。
+- **macOS App。** `packaging/macos/build.sh` 可建出 Apple Silicon、macOS 14 以上的 App。目前沒有提供預先建好的下載檔。見 [`packaging/macos/README.md`](packaging/macos/README.md)。
+- **本機 MCP 伺服器。** 四個唯讀工具，讓 AI 用戶端查詢目前開啟的模型。見 [`docs/local-mcp.md`](docs/local-mcp.md)。
+
+`scripts/phase0/harness.py` 與 `python3 scripts/phase1/viewer.py --check` 是 CI 執行的兩項檢查。
 
 ## 架構
 
@@ -111,7 +126,7 @@ flowchart LR
 |---|---|
 | Grok 整合，讓人可以用日常語句要求一個建模步驟。這個 repo 目前不呼叫 Grok 或 xAI API。 | 規劃中 |
 
-依 [`docs/next-plan.md`](docs/next-plan.md)，這份程式仍不做：接觸、PhysX、FEA、鈑金、CAM、工程圖，以及 Fusion `.f3d`。
+這份程式沒有的：接觸物理、PhysX、FEA、CAM、工程圖，以及開啟 Fusion `.f3d` 這類專有 CAD 檔案。
 
 ## 授權
 
