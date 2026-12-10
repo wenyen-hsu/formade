@@ -25,14 +25,13 @@ Commits and pull requests do not contain the name "Grok Build". These are the re
 
 ## Install
 
-Python 3.12. These two commands were run on Python 3.12.3:
+Python 3.12. This command is what CI runs:
 
 ```bash
 python3 -m pip install -r requirements.txt
-python3 -m pip install 'cadquery-ocp-novtk==7.9.3.1.1' 'ezdxf==1.4.3'
 ```
 
-`requirements.txt` pins `usd-brep==1.0.0`, `pin==4.1.0`, and `usd-core==26.8`. Revolve, booleans, fillets, and STEP/STL export import `OCP`. That file does not pin it. `cadquery-ocp-novtk` is the binding used for the checks below. STEP and DXF export also import `ezdxf`.
+`requirements.txt` pins `usd-brep==1.0.0`, `pin==4.1.0`, `scipy==1.16.3`, `usd-core==26.8`, `cadquery-ocp-novtk==7.9.3.1.1`, and `ezdxf==1.4.3`. Revolve, booleans, fillets, and STEP/STL export import `OCP`, which `cadquery-ocp-novtk` provides. STEP and DXF export also import `ezdxf`. `usd-brep` 1.0.0 has no macOS wheel; on a Mac use `packaging/macos/requirements-macos.txt` instead.
 
 ## Quick start
 
