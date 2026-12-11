@@ -55,7 +55,6 @@ jobs:
           test "$ok" = 1
 
   # The UI tests that drive a real Chrome. They are slow, so each file runs as its own job beside the main one.
-  # test_f2_f5_rows_browser.mjs is left out: 21 of its 22 tests fail here and the run then hangs.
   browser-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -66,6 +65,7 @@ jobs:
           - test_f1_rows_ui
           - test_sketch_tools_ui
           - test_form_f4_rows_ui
+          - test_f2_f5_rows_browser
           - test_form_f4_rows_browser
           - test_form_f4_r2_rows_browser
     env:
@@ -96,7 +96,20 @@ jobs:
           {
             echo "NODE_PATH=$RUNNER_TEMP/node/node_modules"
             echo "EVIDENCE_DIR=$RUNNER_TEMP/evidence"
+            echo "F2_F5_BROWSER_ARTIFACTS=$RUNNER_TEMP/f2-f5-browser"
           } >> "$GITHUB_ENV"
+
+      # This file checks the native OCCT path and refuses to start when usd-brep is importable.
+      - name: Remove usd-brep
+        if: matrix.file == 'test_f2_f5_rows_browser'
+        run: python3 -m pip uninstall -y usd-brep
 
       - name: Run
         run: node --test scripts/phase1/${{ matrix.file }}.mjs
+        timeout-minutes: ${{ matrix.file == 'test_f2_f5_rows_browser' && 20 || 55 }}
+
+      # That file once hung here after one passing test, and a hung run prints no errors.
+      - name: F2-F5 server logs
+        if: failure() && matrix.file == 'test_f2_f5_rows_browser'
+        run: |
+          for f in $(find "$RUNNER_TEMP/f2-f5-browser" -maxdepth 2 -name '*.log'); do echo "== $f"; tail -80 "$f"; done
