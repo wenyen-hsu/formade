@@ -1918,6 +1918,7 @@ class Session:
     @_session_locked
     def reset(self) -> dict:
         self.dag.reset()
+        self.filtered_selection = None
         self.undo_stack = []
         self.redo_stack = []
         self._persist_active_body_selection = False
