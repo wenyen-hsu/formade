@@ -211,12 +211,19 @@ async function key(key, code = key, modifiers = 0) {
   await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, modifiers, windowsVirtualKeyCode });
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers, windowsVirtualKeyCode });
 }
+// Chrome on macOS does not turn a synthetic Ctrl+A into select-all, so the editing command is named there.
+async function selectAll() {
+  const params = { key: "a", code: "KeyA", modifiers: process.platform === "darwin" ? 4 : 2, windowsVirtualKeyCode: 65 };
+  const commands = process.platform === "darwin" ? { commands: ["selectAll"] } : {};
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...params, ...commands });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+}
 async function type(selector, value) {
   await until(async () => {
     await click(selector);
     return cdp.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`);
   }, `keyboard focus on ${selector}`);
-  await key("a", "KeyA", 2);
+  await selectAll();
   await key("Backspace");
   await cdp.send("Input.insertText", { text: String(value) });
   await key("Tab");
@@ -226,10 +233,16 @@ async function choose(selector, value) {
   const control = await dom(selector);
   const index = control.options.filter((option) => option.navigable).findIndex((option) => option.value === value);
   assert.ok(index >= 0, `Missing keyboard-selectable option ${selector}: ${value}`);
-  await click(selector);
-  await key("Home");
-  for (let i = 0; i < index; i++) await key("ArrowDown");
-  await key("Enter");
+  if (process.platform === "darwin") {
+    // macOS opens a native menu that synthetic keys cannot reach, so the option is set on the element there.
+    await cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});e.focus();e.value=${JSON.stringify(value)};
+      e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  } else {
+    await click(selector);
+    await key("Home");
+    for (let i = 0; i < index; i++) await key("ArrowDown");
+    await key("Enter");
+  }
   await key("Tab");
   assert.equal((await dom(selector)).value, value);
 }
@@ -1005,7 +1018,7 @@ for (const [suffix, command] of [["COMBINE-FACE-GROUPS", "mesh_combine_face_grou
       const select = "#mesh-param-group_ids";
       // Native multiple-select options are real hit targets, not injected selections.
       await click(`${select} option[value="G_TOP"]`);
-      await click(`${select} option[value="G_BOTTOM"]`, 2);
+      await click(`${select} option[value="G_BOTTOM"]`, process.platform === "darwin" ? 4 : 2); // Cmd-click adds to the selection on macOS
       await type("#mesh-param-group_id", "G_JOINED");
     } else {
       await type("#mesh-param-triangle_ids", "t0,t10");

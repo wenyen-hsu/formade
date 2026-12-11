@@ -246,9 +246,17 @@ async function key(key, code = key, windowsVirtualKeyCode, modifiers = 0) {
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
 }
 
+// Chrome on macOS does not turn a synthetic Ctrl+A into select-all, so the editing command is named there.
+async function selectAll() {
+  const params = { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: process.platform === "darwin" ? 4 : 2 };
+  const commands = process.platform === "darwin" ? { commands: ["selectAll"] } : {};
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...params, ...commands });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+}
+
 async function type(selector, value) {
   await click(selector);
-  await key("a", "KeyA", 65, 2);
+  await selectAll();
   await cdp.send("Input.insertText", { text: value });
   await key("Tab", "Tab", 9);
   assert.equal((await snapshot(selector)).value, value, `Typed panel value ${selector}`);
@@ -265,6 +273,12 @@ async function select(selector, value) {
   const index = state.options.findIndex((option) => option.value === value);
   assert.ok(index >= 0, `${selector} lacks option ${value}`);
   if (state.value === value) return;
+  if (process.platform === "darwin") {
+    // macOS opens a native menu that synthetic keys cannot reach, so the option is set on the element there.
+    await cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});e.focus();e.value=${JSON.stringify(value)};
+      e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    return;
+  }
   await click(selector);
   await key("Home", "Home", 36);
   for (let i = 0; i < index; i++) await key("ArrowDown", "ArrowDown", 40);
