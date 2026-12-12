@@ -13,15 +13,15 @@ The macOS package pins `mcp==1.30.0` and collects the SDK server modules, runtim
 ```json
 {
   "mcpServers": {
-    "3d-modeling-tool": {
-      "command": "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+    "formade": {
+      "command": "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend",
       "args": ["--mcp"]
     }
   }
 }
 ```
 
-Start the app before connecting. The backend writes `~/Library/Application Support/3D Modeling Tool/connection.json` after binding its loopback server; the MCP wrapper reads the live port and PID from that private state and does not launch the app. If the app is stopped or the state is missing or stale, the wrapper exits nonzero with an error on stderr. An explicit `--port N` bypasses connection-file discovery. After restarting the app, reconnect the MCP client so it uses the new session port. The wrapper reserves stdout for the MCP stdio protocol.
+Start the app before connecting. The backend writes `~/Library/Application Support/Formade/connection.json` after binding its loopback server; the MCP wrapper reads the live port and PID from that private state and does not launch the app. If the app is stopped or the state is missing or stale, the wrapper exits nonzero with an error on stderr. An explicit `--port N` bypasses connection-file discovery. After restarting the app, reconnect the MCP client so it uses the new session port. The wrapper reserves stdout for the MCP stdio protocol.
 
 The packaged request handler rewrites only the page import map and serves `/vendor/`; other requests continue through the viewer's normal handler. Companion `/guide.js` and `/assistant.js` assets should be exposed by those normal viewer routes rather than duplicated in packaging code. The bridge source is not yet on this packaging branch, so frozen MCP validation is deferred until it is integrated.
 

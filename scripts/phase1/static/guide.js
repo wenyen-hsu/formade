@@ -3,8 +3,8 @@
 
   const HOST_ID = "help-panel-host";
   const STYLE_ID = "workbench-guide-styles";
-  const MCP_SERVER_NAME = "3d-modeling-tool";
-  const MCP_EXECUTABLE = "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend";
+  const MCP_SERVER_NAME = "formade";
+  const MCP_EXECUTABLE = "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend";
   const MCP_ADD_COMMAND = `claude mcp add --transport stdio --scope user ${MCP_SERVER_NAME} -- "${MCP_EXECUTABLE}" --mcp`;
   const MCP_CONFIG = JSON.stringify({
     mcpServers: {
@@ -23,7 +23,7 @@
     en: {
       title: "Basic CAD feature guide",
       connectHeading: "Connect Claude Code",
-      connectIntro: "For the installed macOS app: install and sign in to the Claude Code CLI separately, place 3D Modeling Tool.app in /Applications, and start the app before connecting. If it is installed elsewhere, adjust the executable path wherever it appears. This app has no CAD API key field.",
+      connectIntro: "For the installed macOS app: install and sign in to the Claude Code CLI separately, place Formade.app in /Applications, and start the app before connecting. If it is installed elsewhere, adjust the executable path wherever it appears. This app has no CAD API key field.",
       connectReadOnly: "MCP provides read-only queries of the current model; it cannot edit CAD or documents.",
       connectSetupStep: "In a terminal, add this user-level server (available in all projects):",
       connectCopySetup: "Copy terminal setup command",
@@ -36,7 +36,7 @@
       connectCopyList: "Copy Claude Code status command",
       connectCheckClient: "Inside Claude Code:",
       connectCopyMcp: "Copy Claude Code /mcp command",
-      connectVerify: "Confirm 3d-modeling-tool shows Connected. Then ask Claude to call get_model_summary and compare its model name with the current app document. This is a user-run client check; the app cannot confirm Claude Code login or connection.",
+      connectVerify: "Confirm formade shows Connected. Then ask Claude to call get_model_summary and compare its model name with the current app document. This is a user-run client check; the app cannot confirm Claude Code login or connection.",
       connectTestLimit: "The packaged MCP has been tested with an SDK client; signed-in Claude Code end-to-end has not yet been verified.",
       connectSampleStep: "Try this mass-properties question:",
       connectSamplePrompt: "Use get_mass_properties for the current part and assembly. Report each part's and assembly's volume in mm³, mass in kg, and center of mass in mm. Label part versus assembly, and report unavailable exact measurements without estimating.",
@@ -92,7 +92,7 @@
     "zh-TW": {
       title: "基本 CAD 特徵指南",
       connectHeading: "連接 Claude Code",
-      connectIntro: "此設定適用於已安裝的 macOS App。請另外安裝並登入 Claude Code CLI，將 3D Modeling Tool.app 放在 /Applications，並先啟動 App 再連線。若安裝在其他位置，請在實際採用的設定中替換可執行檔路徑。本 App 沒有 CAD API 金鑰欄位。",
+      connectIntro: "此設定適用於已安裝的 macOS App。請另外安裝並登入 Claude Code CLI，將 Formade.app 放在 /Applications，並先啟動 App 再連線。若安裝在其他位置，請在實際採用的設定中替換可執行檔路徑。本 App 沒有 CAD API 金鑰欄位。",
       connectReadOnly: "MCP 僅能讀取目前模型，不能編輯 CAD 模型或文件。",
       connectSetupStep: "在終端機執行以下指令，將伺服器加入使用者範圍（所有專案皆可使用）：",
       connectCopySetup: "複製終端機設定指令",
@@ -105,7 +105,7 @@
       connectCopyList: "複製 Claude Code 狀態指令",
       connectCheckClient: "在 Claude Code 中執行：",
       connectCopyMcp: "複製 Claude Code /mcp 指令",
-      connectVerify: "確認 3d-modeling-tool 顯示 Connected。接著請 Claude 呼叫 get_model_summary，並將回傳的模型名稱與 App 中目前文件名稱比對。這是由使用者在用戶端檢查；App 無法確認 Claude Code 是否已登入或連線。",
+      connectVerify: "確認 formade 顯示 Connected。接著請 Claude 呼叫 get_model_summary，並將回傳的模型名稱與 App 中目前文件名稱比對。這是由使用者在用戶端檢查；App 無法確認 Claude Code 是否已登入或連線。",
       connectTestLimit: "已使用 SDK 用戶端測試套件內的 MCP；尚未以已登入的 Claude Code 完整驗證端到端連線。",
       connectSampleStep: "試著詢問質量性質：",
       connectSamplePrompt: "請使用 get_mass_properties 查詢目前零件及組合件。分別列出各零件與組合件的體積（mm³）、質量（kg）及質心（mm），清楚標示零件或組合件；若無法取得精確測量值，請註明無法提供，不要估算。",

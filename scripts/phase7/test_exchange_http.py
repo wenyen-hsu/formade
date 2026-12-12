@@ -230,7 +230,7 @@ class ExchangeHTTPTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob(".assembly.*.usda")), [])
 
     def test_default_export_routes_and_explicit_relative_path(self):
-        default_root = self.root / "Application Support" / "3D Modeling Tool" / "exports"
+        default_root = self.root / "Application Support" / "Formade" / "exports"
         explicit_root = self.root / "bundle-exports"
 
         def export_step(_session, path, _scope):
@@ -271,7 +271,7 @@ class ExchangeHTTPTests(unittest.TestCase):
             self.assertEqual(response["path"], str(explicit_root / "explicit.step"))
 
     def test_owner_session_default_save_open_routes_use_document_user_data(self):
-        self.session.document_backup_path = self.root / "Application Support" / "3D Modeling Tool" / "last-saved-document.cadworkbench.json"
+        self.session.document_backup_path = self.root / "Application Support" / "Formade" / "last-saved-document.cadworkbench.json"
         destination = self.session.document_backup_path.parent / "sessions" / "session.json"
         status, saved = self.request("/api/session/save", {})
         self.assertEqual(status, 200, saved)

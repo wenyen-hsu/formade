@@ -3,9 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-APP_PATH="${1:-$SCRIPT_DIR/dist/3D Modeling Tool.app}"
+APP_PATH="${1:-$SCRIPT_DIR/dist/Formade.app}"
 VENV="${VENV:-$REPO_ROOT/.venv}"
-DMG_PATH="${DMG_PATH:-$SCRIPT_DIR/dist/3D Modeling Tool-arm64.dmg}"
+DMG_PATH="${DMG_PATH:-$SCRIPT_DIR/dist/Formade-arm64.dmg}"
 if [[ ! -d "$APP_PATH" ]]; then
   echo "App bundle not found: $APP_PATH" >&2
   exit 1
@@ -13,7 +13,7 @@ fi
 
 COPY_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/modeling-tool-install-check.XXXXXX")"
 trap 'rm -rf "$COPY_ROOT"' EXIT
-COPY_APP="$COPY_ROOT/3D Modeling Tool.app"
+COPY_APP="$COPY_ROOT/Formade.app"
 SOURCE_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 ditto "$APP_PATH" "$COPY_APP"
 

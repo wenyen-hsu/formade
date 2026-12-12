@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local MCP bridge to a running 3D Modeling Tool viewer."""
+"""Read-only local MCP bridge to a running Formade viewer."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import mcp.types as types
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.models import InitializationOptions
 
-SERVER_NAME = "3d-modeling-tool-local-read-only"
+SERVER_NAME = "formade-local-read-only"
 SERVER_VERSION = "1.0.0"
 DEFAULT_PORT = 8765
 SNAPSHOT_PATH = "/api/mcp/snapshot"

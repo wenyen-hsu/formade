@@ -152,6 +152,25 @@ class BackendPackagingTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(connection_file.stat().st_mode), 0o600)
             self.assertEqual(list(Path(temporary).iterdir()), [connection_file])
 
+    def test_earlier_user_data_folder_is_adopted_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            support = home / "Library" / "Application Support"
+            legacy = support / backend.LEGACY_USER_DATA_NAME
+            legacy.mkdir(parents=True)
+            (legacy / "preferences.json").write_text('{"locale": "zh-TW"}', encoding="utf-8")
+
+            self.assertTrue(backend._adopt_legacy_user_data(home))
+            self.assertFalse(legacy.exists())
+            self.assertEqual((support / "Formade" / "preferences.json").read_text(encoding="utf-8"), '{"locale": "zh-TW"}')
+
+            legacy.mkdir()
+            (legacy / "preferences.json").write_text("{}", encoding="utf-8")
+            self.assertFalse(backend._adopt_legacy_user_data(home), "an existing Formade folder is never overwritten")
+            self.assertTrue(legacy.exists())
+            self.assertEqual((support / "Formade" / "preferences.json").read_text(encoding="utf-8"), '{"locale": "zh-TW"}')
+            self.assertFalse(backend._adopt_legacy_user_data(home / "nobody"))
+
     def test_connection_cleanup_only_removes_its_own_run(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             connection_file = Path(temporary) / "connection.json"
@@ -240,7 +259,7 @@ class BackendPackagingTests(unittest.TestCase):
                 result = backend.main(["--mcp"])
 
             self.assertNotEqual(result, 0)
-            self.assertIn("start 3D Modeling Tool before connecting", stderr.getvalue())
+            self.assertIn("start Formade before connecting", stderr.getvalue())
             self.assertEqual(stdout.getvalue(), "")
 
     def test_mcp_explicit_port_bypasses_discovery_and_viewer_import(self) -> None:

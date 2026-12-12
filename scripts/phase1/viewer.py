@@ -335,7 +335,7 @@ def _preferences_path(
             if xdg_config_home and Path(xdg_config_home).is_absolute()
             else home / ".config"
         )
-    return root / "3D Modeling Tool" / "preferences.json"
+    return root / "Formade" / "preferences.json"
 
 
 PREFERENCES_PATH = _preferences_path()
@@ -5207,7 +5207,7 @@ def check_locale_preferences() -> int:
             PREFERENCES_PATH = root / "preferences.json"
             mac_preferences = _preferences_path(Path("/Users/workbench"), "darwin", {})
             if mac_preferences != Path(
-                "/Users/workbench/Library/Application Support/3D Modeling Tool/preferences.json"
+                "/Users/workbench/Library/Application Support/Formade/preferences.json"
             ):
                 print("FAIL  macOS preferences path does not match the app support convention")
                 return 1

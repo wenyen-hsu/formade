@@ -231,7 +231,7 @@ def main() -> int:
         home.mkdir()
         work.mkdir()
         ready_file = work / "ready.json"
-        connection_file = home / "Library" / "Application Support" / "3D Modeling Tool" / "connection.json"
+        connection_file = home / "Library" / "Application Support" / "Formade" / "connection.json"
         environment = {"HOME": str(home), "PATH": "/usr/bin:/bin", "TMPDIR": "/tmp"}
         process = subprocess.Popen(
             [str(executable), "--ready-file", str(ready_file)],
