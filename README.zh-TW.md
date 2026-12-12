@@ -70,7 +70,7 @@ python3 scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open
 - **文件。** 存檔帶完整性檢查，開檔時驗證。復原與重做會保存，也能救回上次存檔的備份。
 - **開啟其他格式。** STEP、IGES、STL、OBJ、Rhino `.3dm`、DXF、DWG，以及 ACIS `.sat` 的平面子集。FBX 需要 Assimp 執行檔；DWG 需要 LibreDWG 0.14。專有 CAD 格式依副檔名拒絕，清單在 [`docs/legal-sample-import.md`](docs/legal-sample-import.md)。
 - **更多匯出格式。** 除了 STEP、STL、USD，還有 OBJ、3MF、IGES、USDZ、FBX、SAT 與 DXF。
-- **macOS App。** `packaging/macos/build.sh` 可建出 Apple Silicon、macOS 14 以上的 App。目前沒有提供預先建好的下載檔。見 [`packaging/macos/README.md`](packaging/macos/README.md)。
+- **macOS App。** `packaging/macos/build.sh` 可建出 Apple Silicon、macOS 14 以上的 App。已簽章並通過 Apple 公證的版本放在 [Releases](https://github.com/wenyen-hsu/formade/releases) 頁面。見 [`packaging/macos/README.md`](packaging/macos/README.md)。
 - **本機 MCP 伺服器。** 四個唯讀工具，讓 AI 用戶端查詢目前開啟的模型。見 [`docs/local-mcp.md`](docs/local-mcp.md)。
 
 `scripts/phase0/harness.py` 與 `python3 scripts/phase1/viewer.py --check` 是 CI 執行的兩項檢查。

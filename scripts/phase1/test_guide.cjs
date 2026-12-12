@@ -264,15 +264,15 @@ test("renders complete English and Traditional Chinese guide content", () => {
   const setup = descendants(connect, "pre").find((pre) => pre.textContent.startsWith("claude mcp add"));
   assert.equal(
     setup.textContent,
-    'claude mcp add --transport stdio --scope user 3d-modeling-tool -- "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend" --mcp',
+    'claude mcp add --transport stdio --scope user formade -- "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend" --mcp',
   );
   const configText = descendants(connect, "pre").find((pre) => pre.textContent.includes('"mcpServers"')).textContent;
   const config = JSON.parse(configText);
   assert.deepEqual(config, {
     mcpServers: {
-      "3d-modeling-tool": {
+      "formade": {
         type: "stdio",
-        command: "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+        command: "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend",
         args: ["--mcp"],
       },
     },
@@ -376,7 +376,7 @@ test("clipboard rejection or absence keeps selectable code and gives manual-copy
   descendants(rejectedBlock, "button")[0].dispatchEvent({ type: "click" });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(rejectedStatus.textContent, rejected.ui.registered.en.copyFailure);
-  assert.equal(rejectedPre.textContent, 'claude mcp add --transport stdio --scope user 3d-modeling-tool -- "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend" --mcp');
+  assert.equal(rejectedPre.textContent, 'claude mcp add --transport stdio --scope user formade -- "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend" --mcp');
 
   const unavailable = createEnvironment({ readyState: "complete" });
   const unavailableConnect = descendants(unavailable.document.getElementById("help-panel-host").children[0], "details")[0];

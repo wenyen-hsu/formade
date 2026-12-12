@@ -1,6 +1,6 @@
 # Local read-only MCP
 
-This optional stdio MCP server lets a compatible AI client read a running 3D Modeling Tool session. It does not create an MCP HTTP listener and has no modeling, document-write, file, or shell tools.
+This optional stdio MCP server lets a compatible AI client read a running Formade session. It does not create an MCP HTTP listener and has no modeling, document-write, file, or shell tools.
 
 ## English
 
@@ -15,7 +15,7 @@ python3 -m pip install -r requirements-mcp.txt
 Start the viewer first, bound to IPv4 loopback:
 
 ```text
-python3 /ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open
+python3 /ABSOLUTE/PATH/TO/formade/scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open
 ```
 
 Replace the example paths below with absolute paths on your computer. Add this server entry to your stdio-compatible AI client's MCP configuration, then restart or reconnect that client:
@@ -23,10 +23,10 @@ Replace the example paths below with absolute paths on your computer. Add this s
 ```json
 {
   "mcpServers": {
-    "3d-modeling-tool": {
-      "command": "/ABSOLUTE/PATH/TO/3d_modeling_tool/.venv/bin/python",
+    "formade": {
+      "command": "/ABSOLUTE/PATH/TO/formade/.venv/bin/python",
       "args": [
-        "/ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/mcp/server.py",
+        "/ABSOLUTE/PATH/TO/formade/scripts/mcp/server.py",
         "--port",
         "8765"
       ]
@@ -61,23 +61,23 @@ Use this MCP client configuration for the packaged application:
 ```json
 {
   "mcpServers": {
-    "3d-modeling-tool": {
-      "command": "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+    "formade": {
+      "command": "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend",
       "args": ["--mcp"]
     }
   }
 }
 ```
 
-Start the 3D Modeling Tool app before connecting the AI client. The wrapper discovers the per-user connection file and uses its OS-assigned viewer port; it does not launch the app. If discovery is missing or stale, startup fails with diagnostics on stderr only and does not auto-launch the app. To override the discovered port, add `--port` and a numeric port to `args`, for example `"args": ["--mcp", "--port", "8765"]`. An explicitly selected but unreachable port returns a safe error.
+Start the Formade app before connecting the AI client. The wrapper discovers the per-user connection file and uses its OS-assigned viewer port; it does not launch the app. If discovery is missing or stale, startup fails with diagnostics on stderr only and does not auto-launch the app. To override the discovered port, add `--port` and a numeric port to `args`, for example `"args": ["--mcp", "--port", "8765"]`. An explicitly selected but unreachable port returns a safe error.
 
-The packaging integration was verified in [PR #2](https://github.com/wenyen-hsu/3d_modeling_tool/pull/2): all four tools matched the live GUI slider-driven assembly, and read-only queries left application state unchanged. This per-user port discovery belongs to the packaged wrapper. Direct execution of `scripts/mcp/server.py` still uses fixed port 8765 by default and does not discover the connection file.
+The packaging integration was verified in [PR #2](https://github.com/wenyen-hsu/formade/pull/2): all four tools matched the live GUI slider-driven assembly, and read-only queries left application state unchanged. This per-user port discovery belongs to the packaged wrapper. Direct execution of `scripts/mcp/server.py` still uses fixed port 8765 by default and does not discover the connection file.
 
 ## 繁體中文
 
 ### 安裝與啟動
 
-此選用的 stdio MCP 伺服器可讓相容的 AI 用戶端唯讀目前執行中的 3D Modeling Tool 工作階段。它不會建立 MCP HTTP 監聽器，也不提供建模、文件寫入、檔案或 shell 工具。
+此選用的 stdio MCP 伺服器可讓相容的 AI 用戶端唯讀目前執行中的 Formade 工作階段。它不會建立 MCP HTTP 監聽器，也不提供建模、文件寫入、檔案或 shell 工具。
 
 需要 Python 3.10 或更新版本。在儲存庫根目錄執行以下指令，將選用的 MCP 相依套件安裝至 MCP 用戶端使用的 Python 環境：
 
@@ -88,7 +88,7 @@ python3 -m pip install -r requirements-mcp.txt
 請先以 IPv4 loopback 位址啟動檢視器：
 
 ```text
-python3 /ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open
+python3 /ABSOLUTE/PATH/TO/formade/scripts/phase1/viewer.py --host 127.0.0.1 --port 8765 --no-open
 ```
 
 請將下方範例路徑替換成電腦上的絕對路徑。將此伺服器項目加入相容 stdio AI 用戶端的 MCP 設定，然後重新啟動或重新連線用戶端：
@@ -96,10 +96,10 @@ python3 /ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/phase1/viewer.py --host 127.0
 ```json
 {
   "mcpServers": {
-    "3d-modeling-tool": {
-      "command": "/ABSOLUTE/PATH/TO/3d_modeling_tool/.venv/bin/python",
+    "formade": {
+      "command": "/ABSOLUTE/PATH/TO/formade/.venv/bin/python",
       "args": [
-        "/ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/mcp/server.py",
+        "/ABSOLUTE/PATH/TO/formade/scripts/mcp/server.py",
         "--port",
         "8765"
       ]
@@ -134,14 +134,14 @@ python3 /ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/phase1/viewer.py --host 127.0
 ```json
 {
   "mcpServers": {
-    "3d-modeling-tool": {
-      "command": "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+    "formade": {
+      "command": "/Applications/Formade.app/Contents/Resources/Backend/ModelingBackend",
       "args": ["--mcp"]
     }
   }
 }
 ```
 
-連線 AI 用戶端前，請先啟動 3D Modeling Tool 應用程式。包裝程式會讀取每位使用者的連線檔案，並使用作業系統指定的檢視器連接埠；它不會自動啟動應用程式。若連線資訊缺失或過期，啟動會只在 stderr 輸出診斷並失敗，不會自動啟動應用程式。若要覆寫自動偵測的連接埠，請在 `args` 加入 `--port` 和數字連接埠，例如 `"args": ["--mcp", "--port", "8765"]`。明確指定但無法連線的連接埠會回傳安全錯誤。
+連線 AI 用戶端前，請先啟動 Formade 應用程式。包裝程式會讀取每位使用者的連線檔案，並使用作業系統指定的檢視器連接埠；它不會自動啟動應用程式。若連線資訊缺失或過期，啟動會只在 stderr 輸出診斷並失敗，不會自動啟動應用程式。若要覆寫自動偵測的連接埠，請在 `args` 加入 `--port` 和數字連接埠，例如 `"args": ["--mcp", "--port", "8765"]`。明確指定但無法連線的連接埠會回傳安全錯誤。
 
-[PR #2](https://github.com/wenyen-hsu/3d_modeling_tool/pull/2) 的打包驗證確認四個工具均符合即時 GUI 滑桿控制的組立狀態，唯讀查詢前後應用程式狀態不變。每位使用者的連接埠探索僅由套件包裝程式提供；直接執行 `scripts/mcp/server.py` 時預設仍使用固定連接埠 8765，且不會探索連線檔案。
+[PR #2](https://github.com/wenyen-hsu/formade/pull/2) 的打包驗證確認四個工具均符合即時 GUI 滑桿控制的組立狀態，唯讀查詢前後應用程式狀態不變。每位使用者的連接埠探索僅由套件包裝程式提供；直接執行 `scripts/mcp/server.py` 時預設仍使用固定連接埠 8765，且不會探索連線檔案。

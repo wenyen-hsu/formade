@@ -91,7 +91,7 @@ class PackageExchangeTests(unittest.TestCase):
                     sys.modules[module_name] = packaged_viewer
                     spec.loader.exec_module(packaged_viewer)
 
-                app_support = (home / "Library" / "Application Support" / "3D Modeling Tool").resolve()
+                app_support = (home / "Library" / "Application Support" / "Formade").resolve()
                 self.assertEqual(packaged_viewer.PREFERENCES_PATH.resolve(), (app_support / "preferences.json").resolve())
                 self.assertEqual(packaged_viewer.DEFAULT_EXPORTS_DIR.resolve(), (app_support / "exports").resolve())
                 self.assertEqual(packaged_viewer.DEFAULT_STEP_PATH.resolve(), (app_support / "exports/part.step").resolve())

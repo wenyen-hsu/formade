@@ -48,7 +48,7 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(
-            withTitle: "Quit 3D Modeling Tool",
+            withTitle: "Quit Formade",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -181,7 +181,7 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "3D Modeling Tool could not start"
+        alert.messageText = "Formade could not start"
         alert.informativeText = "\(reason)\n\nLog: \(logFileURL.path)\n\n\(backendOutput.suffix(6000))"
         alert.addButton(withTitle: "OK")
         alert.runModal()
@@ -189,7 +189,7 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
 
     private var logFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/3D Modeling Tool/launcher.log")
+            .appendingPathComponent("Library/Logs/Formade/launcher.log")
     }
 
     private func record(_ text: String) {

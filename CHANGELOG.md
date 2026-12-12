@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+First public build of the macOS app, published on the Releases page.
+
+### Changed
+
+- The macOS app is now named Formade. This covers the app and disk image, its bundle identifier (`com.wenyenhsu.formade`), its folders under `~/Library/Application Support` and `~/Library/Logs`, and the MCP server name in the connection guide (`formade`).
+- On first start the app moves an existing `~/Library/Application Support/3D Modeling Tool` folder to `Formade`, so preferences and the last saved document carry over. An existing `Formade` folder is never overwritten.
+- Document and session files keep their existing format identifiers and the `.cadworkbench.json` extension, so earlier files still open.
+
 First changelog entry. It records the design-modeling v3 state already on `main` (tested 2026-11-24). It does not add modeling features.
 
 ### Added
@@ -16,7 +26,7 @@ First changelog entry. It records the design-modeling v3 state already on `main`
 - Checks: `scripts/phase0/harness.py` and `scripts/phase1/viewer.py --check`.
 - Hands-on notes and stills in `docs/v3-test-report.md` and `media/v3-test/`.
 
-### Changes merged 2026-12-11
+### Also in 0.1.0 (merged 2026-12-11)
 
 #### Added
 

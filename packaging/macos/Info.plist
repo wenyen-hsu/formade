@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>3D Modeling Tool</string>
+	<string>Formade</string>
 	<key>CFBundleExecutable</key>
 	<string>ModelingToolLauncher</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.wenyenhsu.modelingtool</string>
+	<string>com.wenyenhsu.formade</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>3D Modeling Tool</string>
+	<string>Formade</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

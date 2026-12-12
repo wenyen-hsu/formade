@@ -70,7 +70,7 @@ Added by the 2026-12-10 merge. Each area has its own test modules under `scripts
 - **Documents.** Saved documents carry an integrity check and are verified on open. Undo and redo persist, and a last-saved backup can be recovered.
 - **Open other formats.** STEP, IGES, STL, OBJ, Rhino `.3dm`, DXF, and DWG, plus a planar subset of ACIS `.sat`. FBX needs an Assimp executable; DWG needs LibreDWG 0.14. Proprietary CAD formats are rejected by file extension; [`docs/legal-sample-import.md`](docs/legal-sample-import.md) lists them.
 - **More export formats.** OBJ, 3MF, IGES, USDZ, FBX, SAT, and DXF, in addition to STEP, STL, and USD.
-- **macOS app.** `packaging/macos/build.sh` builds an Apple Silicon app for macOS 14 or later. No prebuilt download is published. See [`packaging/macos/README.md`](packaging/macos/README.md).
+- **macOS app.** `packaging/macos/build.sh` builds an Apple Silicon app for macOS 14 or later. A signed and notarized build is on the [Releases](https://github.com/wenyen-hsu/formade/releases) page. See [`packaging/macos/README.md`](packaging/macos/README.md).
 - **Local MCP server.** Four read-only tools let an AI client query the open model. See [`docs/local-mcp.md`](docs/local-mcp.md).
 
 `scripts/phase0/harness.py` and `python3 scripts/phase1/viewer.py --check` are the two checks CI runs.

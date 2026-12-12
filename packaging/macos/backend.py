@@ -240,12 +240,29 @@ def _check_exchange(viewer, project_root: Path) -> dict:
             os.environ["CAD_WORKBENCH_ASSIMP"] = previous
 
 
+LEGACY_USER_DATA_NAME = "3D Modeling Tool"
+
+
+def _adopt_legacy_user_data(home: Path | None = None) -> bool:
+    """Move the folder written under the app's earlier name to the current one, once."""
+    support = (home or Path.home()) / "Library" / "Application Support"
+    legacy, current = support / LEGACY_USER_DATA_NAME, support / "Formade"
+    if not legacy.is_dir() or legacy.is_symlink() or current.exists():
+        return False
+    try:
+        legacy.rename(current)
+    except OSError as exc:
+        print(f"WARNING: unable to move earlier user data to {current}: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 def _connection_file() -> Path:
     return (
         Path.home()
         / "Library"
         / "Application Support"
-        / "3D Modeling Tool"
+        / "Formade"
         / "connection.json"
     )
 
@@ -419,7 +436,7 @@ def _read_connection_port(path: Path) -> int:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise RuntimeError(
-            "the app is not running; start 3D Modeling Tool before connecting"
+            "the app is not running; start Formade before connecting"
         ) from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError("the app connection state is unreadable or invalid") from exc
@@ -557,6 +574,9 @@ def main(argv: list[str] | None = None) -> int:
 
     project_root, vendor_root, cmeel_prefix = _roots()
     _configure_frozen_environment(cmeel_prefix)
+    if args.ready_file is not None and not (args.check or args.runtime_info or args.check_exchange or args.check_dwg):
+        # Before the viewer is imported: it reads its preferences from this folder at import.
+        _adopt_legacy_user_data()
     viewer = _load_viewer(project_root)
     if args.runtime_info or args.check_exchange or args.check_dwg:
         info = _runtime_info(viewer)
