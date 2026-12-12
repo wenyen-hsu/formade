@@ -16,6 +16,23 @@ First changelog entry. It records the design-modeling v3 state already on `main`
 - Checks: `scripts/phase0/harness.py` and `scripts/phase1/viewer.py --check`.
 - Hands-on notes and stills in `docs/v3-test-report.md` and `media/v3-test/`.
 
+### Changes merged 2026-12-11
+
+#### Added
+
+- Cylinder button in the Create toolbar, next to Box and Sphere (#81).
+- CI now runs the 27 browserless UI test files (#82) and the six browser-driven test files, one job per file (#83, #84).
+
+#### Fixed
+
+- Resetting a session now clears the filtered selection; the enabled selection filters are kept (#85).
+- The browser-driven tests pass on macOS as well as Linux. The fixes are in the test drivers only (#86).
+- Twelve UI unit tests that had been failing unnoticed because CI did not run them (#82).
+
+#### Changed
+
+- `requirements.txt` pins `cadquery-ocp-novtk==7.9.3.1.1` and `ezdxf==1.4.3`, so one install command covers the kernel fallback and DXF (#80).
+
 ### Not in this tree
 
 Contact, PhysX, FEA, sheet metal, CAM, drawings, and Fusion `.f3d`. See `docs/next-plan.md`.
