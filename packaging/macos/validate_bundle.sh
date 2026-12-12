@@ -58,6 +58,7 @@ for asset in \
   "$COPY_APP/Contents/Resources/third_party_source/libredwg-0.14.tar.xz" \
   "$COPY_APP/Contents/Resources/third_party_source/build-libredwg.sh" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/LibreDWG/COPYING" \
+  "$COPY_APP/Contents/Resources/Formade.icns" \
   "$COPY_APP/Contents/Resources/THIRD_PARTY_NOTICES.md" \
   "$COPY_APP/Contents/Resources/THIRD_PARTY_MANIFEST.json" \
   "$COPY_APP/Contents/Resources/BUILD_INFO.json" \
