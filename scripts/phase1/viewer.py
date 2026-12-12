@@ -313,6 +313,8 @@ STATIC_MIME_TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
 }
 
 
@@ -7379,8 +7381,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, asset.read_bytes(), STATIC_MIME_TYPES[".js"])
             return
-        if parsed.path.startswith("/static/"):
-            asset = _resolved_static_file(parsed.path[len("/static/"):])
+        if parsed.path == "/favicon.ico" or parsed.path.startswith("/static/"):
+            asset = _resolved_static_file(parsed.path[1:] if parsed.path == "/favicon.ico" else parsed.path[len("/static/"):])
             content_type = _static_content_type(asset) if asset is not None else None
             if asset is None or content_type is None:
                 self._send(404, b"not found", "text/plain; charset=utf-8")
