@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+### Changed
+
+- The macOS app now shows the workbench in its own window instead of opening the default browser. The window has the usual Mac menus (Edit, View, Window), full screen, and remembers its size and position.
+- Saving a document or exporting a file from the app window asks where to put it with the standard save dialog; opening a file uses the standard open dialog.
+- Closing the window quits the app and stops its backend.
+
+### Added
+
+- View > Open in Browser opens the same workbench in the default browser.
+- `validate_bundle.sh` starts the built app window once and checks that the page loads with a WebGL canvas and that a document save and a STEP export reach the disk. Set `FORMADE_SKIP_WINDOW_SMOKE=1` to skip it on a machine without a display.
+
 ## [0.1.1] - 2026-12-12
 
 ### Added

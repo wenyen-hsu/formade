@@ -115,4 +115,14 @@ if [[ -f "$REPO_ROOT/scripts/mcp/server.py" ]]; then
 else
   echo 'Skipping frozen MCP protocol smoke; companion bridge is not in this checkout.'
 fi
+if [[ "${FORMADE_SKIP_WINDOW_SMOKE:-}" == 1 ]]; then
+  echo 'Skipping copied-app native window smoke (FORMADE_SKIP_WINDOW_SMOKE=1).'
+else
+  echo 'Running copied-app native window smoke; the app window shows for a few seconds.'
+  mkdir -p "$COPY_ROOT/window-home" "$COPY_ROOT/window-smoke"
+  cp "$SCRIPT_DIR/tests/window_smoke.js" "$COPY_ROOT/window-smoke/script.js"
+  env -i HOME="$COPY_ROOT/window-home" PATH=/usr/bin:/bin FORMADE_UI_SELFTEST="$COPY_ROOT/window-smoke" \
+    "$COPY_APP/Contents/MacOS/ModelingToolLauncher"
+  "$VENV/bin/python" "$SCRIPT_DIR/tests/check_window_smoke.py" "$COPY_ROOT/window-smoke"
+fi
 echo 'Copied-app validation passed.'
