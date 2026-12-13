@@ -1,6 +1,8 @@
 import AppKit
 import Darwin
 import Foundation
+import UniformTypeIdentifiers
+import WebKit
 
 final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
     private var backend: Process?
@@ -13,19 +15,45 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
     private var startupFailed = false
     private var startTime: Date?
     private let startupTimeout: TimeInterval = 30
+    private var window: NSWindow?
+    private var webView: WKWebView?
+    private var statusLabel: NSTextField?
+    private var spinner: NSProgressIndicator?
+    private var titleObservation: NSKeyValueObservation?
+    private var downloadTargets: [ObjectIdentifier: URL] = [:]
+    private let selfTestRealPanels = ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST_PANELS"] == "real"
+    private var selfTestOpenFiles: [URL] = []
+    private var selfTestDialogs: [[String: String]] = []
+    private var selfTestPromptAnswers: [String] = []
+    private var selfTestRefuseNextConfirm = false
+    private var selfTestStarted = false
+    private var selfTestPasteboard: [[NSPasteboard.PasteboardType: Data]] = []
+    private let selfTestDirectory: URL? = ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST"]
+        .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         installMenu()
+        showWindow()
         startBackend(openWhenReady: true)
+        if let selfTestDirectory {
+            let limit = Double(ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST_TIMEOUT"] ?? "") ?? 90
+            DispatchQueue.main.asyncAfter(deadline: .now() + limit) {
+                try? Data("{\"probe_error\": \"the window did not finish loading\"}\n".utf8)
+                    .write(to: selfTestDirectory.appendingPathComponent("result.json"))
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         shouldOpenWhenReady = true
         if let backend, backend.isRunning {
-            if appURL != nil {
-                openBrowser()
-            }
+            showWindow()
         } else {
             startBackend(openWhenReady: true)
         }
@@ -45,16 +73,225 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
 
     private func installMenu() {
         let menu = NSMenu()
-        let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(
-            withTitle: "Quit Formade",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        appMenuItem.submenu = appMenu
-        menu.addItem(appMenuItem)
+        func submenu(_ title: String, _ build: (NSMenu) -> Void) {
+            let item = NSMenuItem()
+            let sub = NSMenu(title: title)
+            build(sub)
+            item.submenu = sub
+            menu.addItem(item)
+        }
+        @discardableResult
+        func add(_ sub: NSMenu, _ title: String, _ action: Selector, _ key: String,
+                 _ modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) -> NSMenuItem {
+            let item = sub.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            item.target = target
+            return item
+        }
+        submenu("Formade") { sub in
+            add(sub, "About Formade", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
+            sub.addItem(.separator())
+            add(sub, "Hide Formade", #selector(NSApplication.hide(_:)), "h")
+            add(sub, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+            add(sub, "Show All", #selector(NSApplication.unhideAllApplications(_:)), "")
+            sub.addItem(.separator())
+            add(sub, "Quit Formade", #selector(NSApplication.terminate(_:)), "q")
+        }
+        submenu("File") { sub in
+            add(sub, "Open…", #selector(pageCommand(_:)), "o", target: self).representedObject = "open-document"
+            add(sub, "Open STEP…", #selector(pageCommand(_:)), "o", [.command, .shift], target: self).representedObject = "open-step"
+            add(sub, "Import Mesh…", #selector(pageCommand(_:)), "", target: self).representedObject = "insert-mesh"
+            sub.addItem(.separator())
+            add(sub, "Save…", #selector(pageCommand(_:)), "s", target: self).representedObject = "save-document"
+            sub.addItem(.separator())
+            add(sub, "Export STEP…", #selector(pageCommand(_:)), "e", [.command, .shift], target: self).representedObject = "export-step"
+            add(sub, "Export STL", #selector(pageCommand(_:)), "", target: self).representedObject = "export-stl"
+            add(sub, "Export USD", #selector(pageCommand(_:)), "", target: self).representedObject = "export-usd"
+        }
+        submenu("Edit") { sub in
+            add(sub, "Undo", #selector(pageCommand(_:)), "z", target: self).representedObject = "undo"
+            add(sub, "Redo", #selector(pageCommand(_:)), "z", [.command, .shift], target: self).representedObject = "redo"
+            sub.addItem(.separator())
+            add(sub, "Cut", #selector(NSText.cut(_:)), "x")
+            add(sub, "Copy", #selector(NSText.copy(_:)), "c")
+            add(sub, "Paste", #selector(NSText.paste(_:)), "v")
+            add(sub, "Select All", #selector(NSText.selectAll(_:)), "a")
+        }
+        submenu("View") { sub in
+            add(sub, "Reload", #selector(reloadPage(_:)), "r", target: self)
+            sub.addItem(.separator())
+            add(sub, "Actual Size", #selector(zoomReset(_:)), "0", target: self)
+            add(sub, "Zoom In", #selector(zoomIn(_:)), "+", target: self)
+            add(sub, "Zoom Out", #selector(zoomOut(_:)), "-", target: self)
+            sub.addItem(.separator())
+            add(sub, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+            sub.addItem(.separator())
+            add(sub, "Open in Browser", #selector(openInBrowser(_:)), "b", [.command, .option], target: self)
+        }
+        submenu("Window") { sub in
+            add(sub, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
+            add(sub, "Zoom", #selector(NSWindow.performZoom(_:)), "")
+            add(sub, "Close", #selector(NSWindow.performClose(_:)), "w")
+            NSApp.windowsMenu = sub
+        }
+        submenu("Help") { sub in
+            add(sub, "Formade Help", #selector(openHelp(_:)), "?", target: self)
+            add(sub, "Show Log in Finder", #selector(showLog(_:)), "", target: self)
+            NSApp.helpMenu = sub
+        }
         NSApp.mainMenu = menu
+    }
+
+    // Menu items that stand for a control in the page. Undo and Redo act on the text being typed when the
+    // focus is in a field, and on the model otherwise, the same split the page makes for the keyboard.
+    @objc private func pageCommand(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let webView else { return }
+        if selfTestDirectory != nil { selfTestDialogs.append(["kind": "menu command", "message": id, "shown": ""]) }
+        let script: String
+        if id == "undo" || id == "redo" {
+            script = """
+            (() => { const a = document.activeElement; const tag = a ? a.tagName : "";
+              if (tag === "INPUT" || tag === "TEXTAREA" || (a && a.isContentEditable)) { document.execCommand("\(id)"); return; }
+              const button = document.getElementById("\(id)"); if (button && !button.disabled) button.click(); })()
+            """
+        } else {
+            script = "(() => { const control = document.getElementById(\"\(id)\"); if (control && !control.disabled) control.click(); })()"
+        }
+        webView.evaluateJavaScript(script) { [weak self] _, error in
+            if let error { self?.record("Menu command \(id) failed: \(error.localizedDescription)\n") }
+        }
+    }
+
+    @objc private func openHelp(_ sender: Any?) {
+        if let url = URL(string: "https://github.com/wenyen-hsu/formade#readme") { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func showLog(_ sender: Any?) {
+        NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+    }
+
+    @objc private func reloadPage(_ sender: Any?) { webView?.reload() }
+    @objc private func zoomReset(_ sender: Any?) { webView?.pageZoom = 1 }
+    @objc private func zoomIn(_ sender: Any?) { if let webView { webView.pageZoom = min(webView.pageZoom * 1.1, 3) } }
+    @objc private func zoomOut(_ sender: Any?) { if let webView { webView.pageZoom = max(webView.pageZoom / 1.1, 0.5) } }
+    @objc private func openInBrowser(_ sender: Any?) {
+        guard let appURL else { return }
+        if !NSWorkspace.shared.open(appURL) {
+            record("Could not open the default browser for \(appURL.absoluteString).\n")
+        }
+    }
+
+    private func showWindow() {
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let configuration = WKWebViewConfiguration()
+        // The backend picks a new port every launch, so nothing the page stores would be found again anyway.
+        configuration.websiteDataStore = .nonPersistent()
+        if selfTestDirectory != nil {
+            let capture = "window.__formadeErrors = []; window.addEventListener('error', e => window.__formadeErrors.push(String(e.message || e)));"
+            configuration.userContentController.addUserScript(
+                WKUserScript(source: capture, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "formadeSelfTest")
+        }
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.allowsBackForwardNavigationGestures = false
+        view.allowsMagnification = false
+        view.isHidden = true
+        view.autoresizingMask = [.width, .height]
+
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let created = NSWindow(contentRect: frame,
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                               backing: .buffered, defer: false)
+        created.title = "Formade"
+        created.minSize = NSSize(width: 960, height: 600)
+        created.isReleasedWhenClosed = false
+        created.tabbingMode = .disallowed
+        created.backgroundColor = NSColor(srgbRed: 0x2f / 255, green: 0x33 / 255, blue: 0x38 / 255, alpha: 1)
+        let content = NSView(frame: frame)
+        view.frame = content.bounds
+        content.addSubview(view)
+
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .regular
+        indicator.appearance = NSAppearance(named: .darkAqua)
+        indicator.startAnimation(nil)
+        let label = NSTextField(labelWithString: "Starting Formade…")
+        label.textColor = NSColor(white: 0.85, alpha: 1)
+        label.font = .systemFont(ofSize: 13)
+        let stack = NSStackView(views: [indicator, label])
+        stack.orientation = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+        ])
+        created.contentView = content
+        created.center()
+        created.setFrameAutosaveName("FormadeMainWindow")
+        titleObservation = view.observe(\.title, options: [.new]) { [weak created] webView, _ in
+            let title = webView.title ?? ""
+            created?.title = title.isEmpty ? "Formade" : title
+        }
+        window = created
+        webView = view
+        statusLabel = label
+        spinner = indicator
+        if selfTestDirectory == nil {
+            created.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            created.orderFront(nil)
+        }
+        if let appURL {
+            view.load(URLRequest(url: appURL))
+        }
+    }
+
+    private func isAppURL(_ url: URL?) -> Bool {
+        guard let url, let appURL else { return false }
+        if url.scheme == "blob" || url.scheme == "about" || url.scheme == "data" { return true }
+        return url.scheme == appURL.scheme && url.host == appURL.host && url.port == appURL.port
+    }
+
+    private func runSelfTest() {
+        guard let selfTestDirectory, let webView, !selfTestStarted else { return }
+        selfTestStarted = true
+        let script = (try? String(contentsOf: selfTestDirectory.appendingPathComponent("script.js"), encoding: .utf8)) ?? "return null;"
+        let probe = """
+        const canvas = document.querySelector('canvas');
+        let webgl = false;
+        try { webgl = !!(canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'))); } catch (_) {}
+        const custom = await (async () => { \(script) })();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return JSON.stringify({ title: document.title, userAgent: navigator.userAgent, canvas: !!canvas, webgl,
+          secureContext: window.isSecureContext, errors: window.__formadeErrors || [], custom });
+        """
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            webView.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .page) { result in
+                var text: String
+                switch result {
+                case .success(let value): text = (value as? String) ?? "{}"
+                case .failure(let error): text = "{\"probe_error\": \"\(String(describing: error).replacingOccurrences(of: "\"", with: "'"))\"}"
+                }
+                try? Data((text + "\n").utf8).write(to: selfTestDirectory.appendingPathComponent("result.json"))
+                webView.takeSnapshot(with: nil) { image, _ in
+                    if let tiff = image?.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+                       let png = bitmap.representation(using: .png, properties: [:]) {
+                        try? png.write(to: selfTestDirectory.appendingPathComponent("window.png"))
+                    }
+                    NSApp.terminate(nil)
+                }
+            }
+        }
     }
 
     private func startBackend(openWhenReady: Bool) {
@@ -167,8 +404,9 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
             return
         }
         shouldOpenWhenReady = false
-        if !NSWorkspace.shared.open(appURL) {
-            showFailure("macOS could not open the default browser for \(appURL.absoluteString).")
+        showWindow()
+        if webView?.url == nil || !isAppURL(webView?.url) {
+            webView?.load(URLRequest(url: appURL))
         }
     }
 
@@ -229,6 +467,352 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         }
         if let readinessFile {
             try? FileManager.default.removeItem(at: readinessFile)
+        }
+    }
+}
+
+// Native actions the self-test script can ask for, so it exercises the same AppKit paths a person does:
+// real key and mouse events sent through NSApp, menu items, the file chooser and the page dialogs.
+extension ModelingToolLauncher: WKScriptMessageHandlerWithReply {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard selfTestDirectory != nil, let body = message.body as? [String: Any],
+              let command = body["cmd"] as? String, let window, let webView else {
+            replyHandler(nil, "unsupported self-test message")
+            return
+        }
+        func flags(_ names: [String]) -> NSEvent.ModifierFlags {
+            var result: NSEvent.ModifierFlags = []
+            for name in names {
+                switch name {
+                case "command": result.insert(.command)
+                case "shift": result.insert(.shift)
+                case "option": result.insert(.option)
+                case "control": result.insert(.control)
+                default: break
+                }
+            }
+            return result
+        }
+        // Page coordinates (CSS px from the top-left of the viewport) to window coordinates.
+        func point(_ x: Double, _ y: Double) -> NSPoint {
+            let zoom = Double(webView.pageZoom)
+            let local = NSPoint(x: x * zoom, y: webView.isFlipped ? y * zoom : Double(webView.bounds.height) - y * zoom)
+            return webView.convert(local, to: nil)
+        }
+        let modifiers = flags(body["modifiers"] as? [String] ?? [])
+        switch command {
+        case "key":
+            let characters = body["key"] as? String ?? ""
+            let code = UInt16(body["code"] as? Int ?? 0)
+            var handled = false
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
+                                                timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil,
+                                                characters: characters,
+                                                charactersIgnoringModifiers: (body["plain"] as? String) ?? characters,
+                                                isARepeat: false, keyCode: code) {
+                    NSApp.sendEvent(event)
+                    handled = true
+                }
+            }
+            replyHandler(handled, nil)
+        case "mouse":
+            let kinds: [String: NSEvent.EventType] = [
+                "move": .mouseMoved, "down": .leftMouseDown, "drag": .leftMouseDragged, "up": .leftMouseUp,
+                "rightdown": .rightMouseDown, "rightdrag": .rightMouseDragged, "rightup": .rightMouseUp,
+                "otherdown": .otherMouseDown, "otherdrag": .otherMouseDragged, "otherup": .otherMouseUp,
+            ]
+            guard let type = kinds[body["type"] as? String ?? ""] else { replyHandler(nil, "unknown mouse type"); return }
+            let where_ = point(body["x"] as? Double ?? 0, body["y"] as? Double ?? 0)
+            if let event = NSEvent.mouseEvent(with: type, location: where_, modifierFlags: modifiers,
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                              clickCount: body["clicks"] as? Int ?? 1,
+                                              pressure: type == .leftMouseUp ? 0 : 1) {
+                NSApp.sendEvent(event)
+            }
+            replyHandler(true, nil)
+        case "scroll":
+            let where_ = point(body["x"] as? Double ?? 0, body["y"] as? Double ?? 0)
+            if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                wheel1: Int32(body["dy"] as? Int ?? 0), wheel2: Int32(body["dx"] as? Int ?? 0), wheel3: 0) {
+                cg.flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))
+                if let event = NSEvent(cgEvent: cg) {
+                    // Deliver straight to the web view: a CGEvent carries a screen position, not a window one.
+                    _ = where_
+                    webView.scrollWheel(with: event)
+                }
+            }
+            replyHandler(true, nil)
+        case "menu":
+            let path = body["path"] as? [String] ?? []
+            var menu = NSApp.mainMenu
+            var item: NSMenuItem?
+            for title in path {
+                item = menu?.items.first { $0.title == title || $0.submenu?.title == title }
+                menu = item?.submenu
+            }
+            guard let item, let parent = item.menu else { replyHandler(nil, "no menu item \(path)"); return }
+            parent.update()
+            let enabled = item.isEnabled
+            if enabled, body["perform"] as? Bool ?? true { parent.performActionForItem(at: parent.index(of: item)) }
+            replyHandler(["enabled": enabled, "key": item.keyEquivalent], nil)
+        case "menus":
+            replyHandler((NSApp.mainMenu?.items ?? []).map { top in
+                ["title": top.submenu?.title ?? "", "items": (top.submenu?.items ?? []).filter { !$0.isSeparatorItem }.map { ($0.isHidden || $0.isAlternate ? "(hidden) " : "") + $0.title + ($0.keyEquivalent.isEmpty ? "" : " [" + $0.keyEquivalent + "]") }]
+            }, nil)
+        case "openFiles":
+            selfTestOpenFiles = (body["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
+            replyHandler(true, nil)
+        case "prompts":
+            selfTestPromptAnswers = body["answers"] as? [String] ?? []
+            replyHandler(true, nil)
+        case "refuseNextConfirm":
+            selfTestRefuseNextConfirm = true
+            replyHandler(true, nil)
+        case "directory":
+            replyHandler(selfTestDirectory?.path ?? "", nil)
+        case "activate":
+            // Left clicks, typing and the clipboard only reach the page while this window is the key window.
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(webView)
+            replyHandler(true, nil)
+        case "dialogs":
+            replyHandler(selfTestDialogs, nil)
+        case "snapshot":
+            let target = selfTestDirectory!.appendingPathComponent("shot-" + (body["name"] as? String ?? "window") + ".png")
+            webView.takeSnapshot(with: nil) { image, _ in
+                if let tiff = image?.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+                   let png = bitmap.representation(using: .png, properties: [:]) {
+                    try? png.write(to: target)
+                }
+                replyHandler(true, nil)
+            }
+        case "resize":
+            window.setContentSize(NSSize(width: body["width"] as? Double ?? 1440, height: body["height"] as? Double ?? 900))
+            replyHandler(true, nil)
+        case "state":
+            replyHandler([
+                "keyWindow": window.isKeyWindow, "active": NSApp.isActive, "title": window.title,
+                "firstResponderIsWebView": window.firstResponder === webView || (window.firstResponder as? NSView)?.isDescendant(of: webView) == true,
+                "width": Double(webView.bounds.width), "height": Double(webView.bounds.height),
+                "backendRunning": backend?.isRunning ?? false,
+            ], nil)
+        case "pasteboardSave":
+            selfTestPasteboard = (NSPasteboard.general.pasteboardItems ?? []).map { item in
+                var copy: [NSPasteboard.PasteboardType: Data] = [:]
+                for type in item.types { if let data = item.data(forType: type) { copy[type] = data } }
+                return copy
+            }
+            replyHandler(selfTestPasteboard.count, nil)
+        case "pasteboardRestore":
+            NSPasteboard.general.clearContents()
+            let items = selfTestPasteboard.map { saved -> NSPasteboardItem in
+                let item = NSPasteboardItem()
+                for (type, data) in saved { item.setData(data, forType: type) }
+                return item
+            }
+            if !items.isEmpty { NSPasteboard.general.writeObjects(items) }
+            replyHandler(true, nil)
+        case "zoom":
+            replyHandler(Double(webView.pageZoom), nil)
+        case "pasteboard":
+            if let text = body["set"] as? String {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            replyHandler(NSPasteboard.general.string(forType: .string) ?? "", nil)
+        default:
+            replyHandler(nil, "unknown self-test command \(command)")
+        }
+    }
+}
+
+extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.isHidden = false
+        spinner?.stopAnimation(nil)
+        spinner?.superview?.isHidden = true
+        window?.makeFirstResponder(webView)
+        runSelfTest()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        record("Page load failed: \(error.localizedDescription)\n")
+        statusLabel?.stringValue = "Formade could not load its window. Use View > Reload, or View > Open in Browser."
+        spinner?.stopAnimation(nil)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        record("The window's web content process stopped; reloading.\n")
+        webView.reload()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+        } else if isAppURL(navigationAction.request.url) {
+            decisionHandler(.allow)
+        } else {
+            if let url = navigationAction.request.url, url.scheme == "http" || url.scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping (URL?) -> Void) {
+        let name = suggestedFilename.isEmpty ? "Formade export" : suggestedFilename
+        if let selfTestDirectory, !selfTestRealPanels {
+            let target = selfTestDirectory.appendingPathComponent("download-" + name)
+            try? FileManager.default.removeItem(at: target)
+            downloadTargets[ObjectIdentifier(download)] = target
+            completionHandler(target)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.canCreateDirectories = true
+        if let selfTestDirectory {
+            panel.directoryURL = selfTestDirectory
+            panel.nameFieldStringValue = "panel-" + name
+            try? FileManager.default.removeItem(at: selfTestDirectory.appendingPathComponent("panel-" + name))
+            selfTestDialogs.append(["kind": "save panel", "message": name, "shown": "sheet"])
+            // A system save panel cannot be confirmed from code, so this path shows it and then dismisses it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.window?.endSheet(panel, returnCode: .cancel) }
+        }
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let url = panel.url else {
+                completionHandler(nil)
+                return
+            }
+            // The save panel has already asked before replacing an existing file.
+            try? FileManager.default.removeItem(at: url)
+            self?.downloadTargets[ObjectIdentifier(download)] = url
+            completionHandler(url)
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        if let url = downloadTargets.removeValue(forKey: ObjectIdentifier(download)) {
+            record("Saved \(url.lastPathComponent).\n")
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloadTargets.removeValue(forKey: ObjectIdentifier(download))
+        record("Saving a file failed: \(error.localizedDescription)\n")
+        if selfTestDirectory != nil {
+            selfTestDialogs.append(["kind": "save failed", "message": error.localizedDescription, "shown": ""])
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "The file could not be saved"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        if selfTestDirectory != nil, !selfTestRealPanels {
+            let chosen = selfTestOpenFiles
+            selfTestOpenFiles = []
+            completionHandler(chosen.isEmpty ? nil : chosen)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        if selfTestDirectory != nil {
+            // A file cannot be picked in a real open panel from code, so this path only shows it and cancels it.
+            selfTestDialogs.append(["kind": "open panel", "message": "", "shown": "sheet"])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.window?.endSheet(panel, returnCode: .cancel) }
+        }
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, url.scheme == "http" || url.scheme == "https" {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
+    private func pageAlert(_ message: String, buttons: [String], field: NSTextField? = nil,
+                           completion: @escaping (Bool) -> Void) {
+        var selfTestRefuses = false
+        if selfTestDirectory != nil {
+            let kind = field != nil ? "prompt" : (buttons.count == 1 ? "alert" : "confirm")
+            selfTestDialogs.append(["kind": kind, "message": message, "shown": selfTestRealPanels ? "sheet" : "skipped"])
+            if let field, !selfTestPromptAnswers.isEmpty { field.stringValue = selfTestPromptAnswers.removeFirst() }
+            selfTestRefuses = kind == "confirm" && selfTestRefuseNextConfirm
+            if kind == "confirm" { selfTestRefuseNextConfirm = false }
+            if !selfTestRealPanels {
+                completion(!selfTestRefuses)
+                return
+            }
+        }
+        let alert = NSAlert()
+        alert.messageText = "Formade"
+        alert.informativeText = message
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        alert.accessoryView = field
+        let finish: (NSApplication.ModalResponse) -> Void = { completion($0 == .alertFirstButtonReturn) }
+        if let window {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+            if let field { alert.window.initialFirstResponder = field }
+            if selfTestDirectory != nil {
+                // Press the sheet's own button, the way a person would, once it is on screen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    alert.buttons[selfTestRefuses && alert.buttons.count > 1 ? 1 : 0].performClick(nil)
+                }
+            }
+        } else {
+            finish(alert.runModal())
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        pageAlert(message, buttons: ["OK"]) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        pageAlert(message, buttons: ["OK", "Cancel"], completion: completionHandler)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        field.stringValue = defaultText ?? ""
+        pageAlert(prompt, buttons: ["OK", "Cancel"], field: field) { accepted in
+            completionHandler(accepted ? field.stringValue : nil)
         }
     }
 }

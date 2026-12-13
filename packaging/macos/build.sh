@@ -111,6 +111,7 @@ swiftc \
   -target "arm64-apple-macos$MINIMUM_MACOS_VERSION" \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
   -framework AppKit \
+  -framework WebKit \
   -o "$APP_STAGE/Contents/MacOS/ModelingToolLauncher" \
   "$SCRIPT_DIR/ModelingToolLauncher.swift"
 chmod 755 "$APP_STAGE/Contents/MacOS/ModelingToolLauncher"

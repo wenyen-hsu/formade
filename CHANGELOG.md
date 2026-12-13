@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+### Changed
+
+- The macOS app now shows the workbench in its own window instead of opening the default browser. The window has the usual Mac menus (File, Edit, View, Window, Help), full screen, and remembers its size and position.
+- Saving a document or exporting a file from the app window asks where to put it with the standard save dialog; opening a file uses the standard open dialog.
+- Closing the window quits the app and stops its backend.
+
+### Added
+
+- File menu with Open (Command-O), Open STEP (Shift-Command-O), Import Mesh, Save (Command-S), Export STEP (Shift-Command-E), Export STL and Export USD. Each does what the matching button in the workbench does.
+- Edit > Undo and Redo act on the model, or on the text being typed when a field has the focus. Command-Z and Shift-Command-Z keep working as before.
+- Help menu with a link to the project page and Show Log in Finder.
+- View > Open in Browser opens the same workbench in the default browser.
+- `validate_bundle.sh` starts the built app window once and checks that the page loads with a WebGL canvas, that the menu bar is complete, that undo and redo work from the keyboard and from the Edit menu, that page dialogs answer, that a document save and a STEP export reach the disk, that Command-O hands the chosen file to the page, and that the page follows the window size. The run takes about half a minute. Set `FORMADE_SKIP_WINDOW_SMOKE=1` to skip it on a machine without a display.
+
 ## [0.1.1] - 2026-12-12
 
 ### Added
