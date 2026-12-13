@@ -24,6 +24,8 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         let staging: URL
         let stagingFolder: URL?
         let target: URL
+        /// Whether a file was there when the destination was chosen, the only case in which replacing it was agreed to.
+        let replacesExisting: Bool
     }
     private var pendingSaves: [ObjectIdentifier: PendingSave] = [:]
     private let selfTestRealPanels = ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST_PANELS"] == "real"
@@ -739,7 +741,8 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
             selfTestFailNextSave = false
             try? manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: staging.deletingLastPathComponent().path)
         }
-        pendingSaves[ObjectIdentifier(download)] = PendingSave(staging: staging, stagingFolder: stagingFolder, target: target)
+        pendingSaves[ObjectIdentifier(download)] = PendingSave(staging: staging, stagingFolder: stagingFolder, target: target,
+                                                                 replacesExisting: manager.fileExists(atPath: target.path))
         return staging
     }
 
@@ -753,9 +756,10 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
         defer { discardStaging(save) }
         let manager = FileManager.default
         do {
-            if manager.fileExists(atPath: save.target.path) {
+            if save.replacesExisting, manager.fileExists(atPath: save.target.path) {
                 _ = try manager.replaceItemAt(save.target, withItemAt: save.staging)
             } else {
+                // Moving fails when a file has appeared under that name in the meantime, which nobody agreed to replace.
                 try manager.moveItem(at: save.staging, to: save.target)
             }
             record("Saved \(save.target.lastPathComponent).\n")
