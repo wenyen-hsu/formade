@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The window check in `validate_bundle.sh` also saves over an existing file twice: once with a write that is made to fail, where the old file must stay unchanged, and once normally, where it must be replaced.
+- The window check sends its key presses as the system would build them. Before, its Shift-Command-Z was taken for Command-Z by the menu bar whenever the app window was not in front, which made the check fail now and then; real key presses were never affected.
 
 ## [0.2.0] - 2026-12-13
 

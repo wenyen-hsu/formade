@@ -515,12 +515,25 @@ extension ModelingToolLauncher: WKScriptMessageHandlerWithReply {
             let code = UInt16(body["code"] as? Int ?? 0)
             var handled = false
             for type in [NSEvent.EventType.keyDown, .keyUp] {
-                if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
-                                                timestamp: ProcessInfo.processInfo.systemUptime,
-                                                windowNumber: window.windowNumber, context: nil,
-                                                characters: characters,
-                                                charactersIgnoringModifiers: (body["plain"] as? String) ?? characters,
-                                                isARepeat: false, keyCode: code) {
+                // Built the way the system builds it, so the menus see the same characters as from a keyboard
+                // (Shift-Command-Z arrives as "z" with "Z" as its unmodified form). A hand-made event that says
+                // "z" for both is taken for Command-Z by the menu bar.
+                var event: NSEvent?
+                if let made = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: type == .keyDown) {
+                    made.flags = CGEventFlags(rawValue: UInt64(modifiers.rawValue))
+                    if let translated = NSEvent(cgEvent: made), translated.charactersIgnoringModifiers?.lowercased() == characters.lowercased() {
+                        event = translated
+                    }
+                }
+                // Another keyboard layout may put a different letter on that key; then the event is written out by hand.
+                event = event ?? NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil,
+                                                  characters: characters,
+                                                  charactersIgnoringModifiers: (body["plain"] as? String)
+                                                      ?? (modifiers.contains(.shift) ? characters.uppercased() : characters),
+                                                  isARepeat: false, keyCode: code)
+                if let event {
                     NSApp.sendEvent(event)
                     handled = true
                 }
