@@ -19,6 +19,7 @@ GOOD = {
         "afterUndoMenu": CAN_REDO, "afterRedoMenu": CAN_UNDO,
         "textUndo": {"value": "Untitled", "model": CAN_UNDO},
         "dialogs": {"prompt": "typed", "refused": False, "accepted": True},
+        "replace": {"saved": True, "keptAfterFailure": True, "failures": 1, "replaced": True},
         "opened": {"picked": "download-Untitled.cadworkbench.json"},
         "resized": {"window": 1000, "canvas": 752}},
 }
@@ -50,6 +51,7 @@ class WindowSmokeCheckTests(unittest.TestCase):
             "afterRedoMenu": CAN_REDO,
             "textUndo": {"value": "Smoke", "model": CAN_UNDO},
             "dialogs": {"prompt": "default", "refused": True, "accepted": True},
+            "replace": {"saved": True, "keptAfterFailure": False, "failures": 1, "replaced": True},
             "opened": {"picked": None},
             "resized": {"window": 1440, "canvas": 1192},
         }

@@ -5,29 +5,31 @@ const native = (message) => window.webkit.messageHandlers.formadeSelfTest.postMe
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const byId = (id) => document.getElementById(id);
 const history = () => ({ undo: !byId("undo").disabled, redo: !byId("redo").disabled });
+// Waits until the undo and redo buttons reach the given state, at most ten seconds, then lets the page settle.
+const settled = async (undo, redo) => {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && !(history().undo === undo && history().redo === redo)) await wait(100);
+  await wait(400);
+  return history();
+};
 const key = (character, code, modifiers) => native({ cmd: "key", key: character, code, modifiers });
 const folder = await native({ cmd: "directory" });
 const result = { menus: (await native({ cmd: "menus" })).map((menu) => menu.title) };
 
 const box = document.querySelector('button[data-op="box"]');
 if (box) box.click();
-await wait(2500);
 result.box = !!box;
-result.afterBox = history();
+result.afterBox = await settled(true, false);
 
 // Command-Z and Shift-Command-Z must reach the page even though the Edit menu owns the same shortcuts.
 await key("z", 6, ["command"]);
-await wait(2500);
-result.afterUndoKey = history();
+result.afterUndoKey = await settled(false, true);
 await key("z", 6, ["command", "shift"]);
-await wait(2500);
-result.afterRedoKey = history();
+result.afterRedoKey = await settled(true, false);
 await native({ cmd: "menu", path: ["Edit", "Undo"] });
-await wait(2500);
-result.afterUndoMenu = history();
+result.afterUndoMenu = await settled(false, true);
 await native({ cmd: "menu", path: ["Edit", "Redo"] });
-await wait(2500);
-result.afterRedoMenu = history();
+result.afterRedoMenu = await settled(true, false);
 
 // In a text field the same menu items undo the typing and leave the model alone.
 const name = byId("document-name");
@@ -48,6 +50,24 @@ await native({ cmd: "menu", path: ["File", "Save…"] });
 await wait(2500);
 await key("e", 14, ["command", "shift"]);
 await wait(4000);
+
+// Saving over an existing file: a write that fails must leave the old file alone, and a good one replaces it.
+const savedInfo = () => native({ cmd: "fileInfo", path: folder + "/download-Untitled.cadworkbench.json" });
+const firstSave = await savedInfo();
+await native({ cmd: "failNextSave" });
+await native({ cmd: "menu", path: ["File", "Save…"] });
+await wait(2500);
+const afterFailedSave = await savedInfo();
+const failedSaves = (await native({ cmd: "dialogs" })).filter((dialog) => dialog.kind === "save failed").length;
+await native({ cmd: "menu", path: ["File", "Save…"] });
+await wait(2500);
+const secondSave = await savedInfo();
+result.replace = {
+  saved: firstSave.size > 0,
+  keptAfterFailure: afterFailedSave.size === firstSave.size && afterFailedSave.modified === firstSave.modified,
+  failures: failedSaves,
+  replaced: secondSave.size > 0 && secondSave.modified > firstSave.modified,
+};
 
 // Command-O opens the file chooser; the self-test answers it with the document saved a moment ago.
 let picked = null;

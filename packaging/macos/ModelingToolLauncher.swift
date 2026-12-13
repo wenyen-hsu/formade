@@ -20,12 +20,18 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
     private var statusLabel: NSTextField?
     private var spinner: NSProgressIndicator?
     private var titleObservation: NSKeyValueObservation?
-    private var downloadTargets: [ObjectIdentifier: URL] = [:]
+    private struct PendingSave {
+        let staging: URL
+        let stagingFolder: URL?
+        let target: URL
+    }
+    private var pendingSaves: [ObjectIdentifier: PendingSave] = [:]
     private let selfTestRealPanels = ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST_PANELS"] == "real"
     private var selfTestOpenFiles: [URL] = []
     private var selfTestDialogs: [[String: String]] = []
     private var selfTestPromptAnswers: [String] = []
     private var selfTestRefuseNextConfirm = false
+    private var selfTestFailNextSave = false
     private var selfTestStarted = false
     private var selfTestPasteboard: [[NSPasteboard.PasteboardType: Data]] = []
     private let selfTestDirectory: URL? = ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST"]
@@ -572,6 +578,13 @@ extension ModelingToolLauncher: WKScriptMessageHandlerWithReply {
         case "refuseNextConfirm":
             selfTestRefuseNextConfirm = true
             replyHandler(true, nil)
+        case "failNextSave":
+            selfTestFailNextSave = true
+            replyHandler(true, nil)
+        case "fileInfo":
+            let attributes = try? FileManager.default.attributesOfItem(atPath: body["path"] as? String ?? "")
+            let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            replyHandler(["exists": attributes != nil, "size": (attributes?[.size] as? NSNumber)?.intValue ?? 0, "modified": Int(modified * 1000)], nil)
         case "directory":
             replyHandler(selfTestDirectory?.path ?? "", nil)
         case "activate":
@@ -682,10 +695,7 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
                   completionHandler: @escaping (URL?) -> Void) {
         let name = suggestedFilename.isEmpty ? "Formade export" : suggestedFilename
         if let selfTestDirectory, !selfTestRealPanels {
-            let target = selfTestDirectory.appendingPathComponent("download-" + name)
-            try? FileManager.default.removeItem(at: target)
-            downloadTargets[ObjectIdentifier(download)] = target
-            completionHandler(target)
+            completionHandler(beginSave(download, to: selfTestDirectory.appendingPathComponent("download-" + name)))
             return
         }
         let panel = NSSavePanel()
@@ -700,26 +710,66 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.window?.endSheet(panel, returnCode: .cancel) }
         }
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url else {
+            guard let self, response == .OK, let url = panel.url else {
                 completionHandler(nil)
                 return
             }
             // The save panel has already asked before replacing an existing file.
-            try? FileManager.default.removeItem(at: url)
-            self?.downloadTargets[ObjectIdentifier(download)] = url
-            completionHandler(url)
+            completionHandler(self.beginSave(download, to: url))
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
     }
 
+    /// Returns where the download should write. It is never the chosen file itself: an existing file
+    /// stays untouched until the new one is complete, and is swapped in by `downloadDidFinish`.
+    private func beginSave(_ download: WKDownload, to target: URL) -> URL {
+        let manager = FileManager.default
+        let folder = target.deletingLastPathComponent()
+        var staging: URL
+        var stagingFolder: URL?
+        if let made = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true) {
+            staging = made.appendingPathComponent(target.lastPathComponent)
+            stagingFolder = made
+        } else {
+            staging = folder.appendingPathComponent(".\(target.lastPathComponent).\(UUID().uuidString).partial")
+        }
+        if selfTestFailNextSave, stagingFolder != nil {
+            // The self-test asks for a write that cannot succeed, to check that the existing file survives it:
+            // the folder the download writes into is made read-only.
+            selfTestFailNextSave = false
+            try? manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: staging.deletingLastPathComponent().path)
+        }
+        pendingSaves[ObjectIdentifier(download)] = PendingSave(staging: staging, stagingFolder: stagingFolder, target: target)
+        return staging
+    }
+
+    private func discardStaging(_ save: PendingSave) {
+        try? FileManager.default.removeItem(at: save.staging)
+        if let folder = save.stagingFolder { try? FileManager.default.removeItem(at: folder) }
+    }
+
     func downloadDidFinish(_ download: WKDownload) {
-        if let url = downloadTargets.removeValue(forKey: ObjectIdentifier(download)) {
-            record("Saved \(url.lastPathComponent).\n")
+        guard let save = pendingSaves.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        defer { discardStaging(save) }
+        let manager = FileManager.default
+        do {
+            if manager.fileExists(atPath: save.target.path) {
+                _ = try manager.replaceItemAt(save.target, withItemAt: save.staging)
+            } else {
+                try manager.moveItem(at: save.staging, to: save.target)
+            }
+            record("Saved \(save.target.lastPathComponent).\n")
+        } catch {
+            saveFailed(error)
         }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        downloadTargets.removeValue(forKey: ObjectIdentifier(download))
+        if let save = pendingSaves.removeValue(forKey: ObjectIdentifier(download)) { discardStaging(save) }
+        saveFailed(error)
+    }
+
+    private func saveFailed(_ error: Error) {
         record("Saving a file failed: \(error.localizedDescription)\n")
         if selfTestDirectory != nil {
             selfTestDialogs.append(["kind": "save failed", "message": error.localizedDescription, "shown": ""])
@@ -728,7 +778,7 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "The file could not be saved"
-        alert.informativeText = error.localizedDescription
+        alert.informativeText = error.localizedDescription + "\n\nAn existing file with that name was left as it was."
         alert.runModal()
     }
 
