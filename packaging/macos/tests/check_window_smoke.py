@@ -6,6 +6,10 @@ import json
 import sys
 from pathlib import Path
 
+MENUS = ["Formade", "File", "Edit", "View", "Window", "Help"]
+CAN_UNDO = {"undo": True, "redo": False}
+CAN_REDO = {"undo": False, "redo": True}
+
 
 def problems(folder: Path) -> list[str]:
     try:
@@ -19,8 +23,30 @@ def problems(folder: Path) -> list[str]:
         found.append("the 3D canvas has no WebGL context")
     if result.get("errors"):
         found.append(f"page errors: {result['errors']}")
-    if not (result.get("custom") or {}).get("box"):
+    custom = result.get("custom") or {}
+    if not custom.get("box"):
         found.append("the Box command was not found")
+    if custom.get("menus") != MENUS:
+        found.append(f"menu bar is {custom.get('menus')}, expected {MENUS}")
+    for step, expected in (
+        ("afterBox", CAN_UNDO),
+        ("afterUndoKey", CAN_REDO),
+        ("afterRedoKey", CAN_UNDO),
+        ("afterUndoMenu", CAN_REDO),
+        ("afterRedoMenu", CAN_UNDO),
+    ):
+        if custom.get(step) != expected:
+            found.append(f"undo/redo state {step} is {custom.get(step)}, expected {expected}")
+    if custom.get("textUndo") != {"value": "Untitled", "model": CAN_UNDO}:
+        found.append(f"Edit > Undo in a text field gave {custom.get('textUndo')}")
+    if custom.get("dialogs") != {"prompt": "typed", "refused": False, "accepted": True}:
+        found.append(f"page dialogs gave {custom.get('dialogs')}")
+    opened = custom.get("opened") or {}
+    if opened.get("picked") != "download-Untitled.cadworkbench.json":
+        found.append(f"Command-O did not hand the chosen file to the page: {opened}")
+    resized = custom.get("resized") or {}
+    if resized.get("window") != 1000 or not 0 < resized.get("canvas", 0) < 1000:
+        found.append(f"the page did not follow the window size: {resized}")
     for name in ("download-Untitled.cadworkbench.json", "download-Untitled.step"):
         saved = folder / name
         if not saved.is_file() or saved.stat().st_size == 0:
@@ -33,7 +59,10 @@ def main() -> int:
     for line in found:
         print(f"FAIL window smoke: {line}")
     if not found:
-        print("PASS native window: page loaded, WebGL canvas, document save and STEP export written to disk")
+        print(
+            "PASS native window: page loaded, WebGL canvas, menu bar, undo/redo by keys and menu, "
+            "page dialogs, save and STEP export written to disk, Command-O file chooser, window resize"
+        )
     return 1 if found else 0
 
 
