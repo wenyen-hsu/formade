@@ -9,6 +9,7 @@ from pathlib import Path
 MENUS = ["Formade", "File", "Edit", "View", "Window", "Help"]
 CAN_UNDO = {"undo": True, "redo": False}
 CAN_REDO = {"undo": False, "redo": True}
+REPLACE = {"saved": True, "keptAfterFailure": True, "failures": 1, "replaced": True}
 
 
 def problems(folder: Path) -> list[str]:
@@ -41,6 +42,8 @@ def problems(folder: Path) -> list[str]:
         found.append(f"Edit > Undo in a text field gave {custom.get('textUndo')}")
     if custom.get("dialogs") != {"prompt": "typed", "refused": False, "accepted": True}:
         found.append(f"page dialogs gave {custom.get('dialogs')}")
+    if custom.get("replace") != REPLACE:
+        found.append(f"saving over an existing file gave {custom.get('replace')}, expected {REPLACE}")
     opened = custom.get("opened") or {}
     if opened.get("picked") != "download-Untitled.cadworkbench.json":
         found.append(f"Command-O did not hand the chosen file to the page: {opened}")
@@ -61,7 +64,8 @@ def main() -> int:
     if not found:
         print(
             "PASS native window: page loaded, WebGL canvas, menu bar, undo/redo by keys and menu, "
-            "page dialogs, save and STEP export written to disk, Command-O file chooser, window resize"
+            "page dialogs, save and STEP export written to disk, an existing file kept when a save fails "
+            "and replaced when it succeeds, Command-O file chooser, window resize"
         )
     return 1 if found else 0
 

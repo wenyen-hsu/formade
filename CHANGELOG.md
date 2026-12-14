@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-14
+
+### Fixed
+
+- Saving or exporting over an existing file from the macOS app window no longer deletes the old file first. The new file is written to a temporary place and swapped in only after the write succeeds, so a failed save (disk full, a disconnected drive) leaves the existing file as it was. A file that another program puts under a newly chosen name while the save is still being written is not overwritten either; the save reports an error instead. In 0.2.0 the old file was removed before the write began and was not restored when the write failed.
+
+### Changed
+
+- The window check in `validate_bundle.sh` also saves over an existing file twice: once with a write that is made to fail, where the old file must stay unchanged, and once normally, where it must be replaced.
+- The window check sends its key presses as the system would build them. Before, its Shift-Command-Z was taken for Command-Z by the menu bar whenever the app window was not in front, which made the check fail now and then; real key presses were never affected.
+
 ## [0.2.0] - 2026-12-13
 
 ### Changed
