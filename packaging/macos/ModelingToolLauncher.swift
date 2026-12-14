@@ -916,8 +916,10 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         let save = pendingSaves.removeValue(forKey: ObjectIdentifier(download))
+        // Looked at before the partial file is removed, while a full disk still shows as full.
+        let reason = saveFailureReason(error, save)
         if let save { discardStaging(save) }
-        saveFailed(error, save)
+        saveFailed(error, save, reason)
     }
 
     /// Why a save failed, in words a person can act on. The error WebKit hands over for a failed write says
@@ -938,8 +940,8 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
         return "save.unknown"
     }
 
-    private func saveFailed(_ error: Error, _ save: PendingSave?) {
-        let reason = saveFailureReason(error, save)
+    private func saveFailed(_ error: Error, _ save: PendingSave?, _ known: String? = nil) {
+        let reason = known ?? saveFailureReason(error, save)
         record("Saving a file failed (\(reason)): \(error.localizedDescription)\n")
         if selfTestDirectory != nil {
             selfTestDialogs.append(["kind": "save failed", "message": t(reason), "shown": reason])
@@ -1002,6 +1004,8 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
         alert.messageText = "Formade"
         alert.informativeText = message
         buttons.forEach { alert.addButton(withTitle: $0) }
+        // AppKit gives Escape to a button titled "Cancel" only; the second button cancels in every language.
+        if alert.buttons.count > 1 { alert.buttons[1].keyEquivalent = "\u{1b}" }
         alert.accessoryView = field
         let finish: (NSApplication.ModalResponse) -> Void = { completion($0 == .alertFirstButtonReturn) }
         if let window {
