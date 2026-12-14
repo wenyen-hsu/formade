@@ -10,6 +10,14 @@ MENUS = ["Formade", "File", "Edit", "View", "Window", "Help"]
 CAN_UNDO = {"undo": True, "redo": False}
 CAN_REDO = {"undo": False, "redo": True}
 REPLACE = {"saved": True, "keptAfterFailure": True, "failures": 1, "replaced": True}
+RACE = {"held": True, "placed": True, "size": 5, "reasons": ["save.nameTaken"]}
+LOST_WRITE = {"held": True, "kept": True, "reasons": ["save.unknown"]}
+LANGUAGE = {
+    "chinese": ["Formade", "檔案", "編輯", "顯示方式", "視窗", "輔助說明"],
+    "edit": ["復原 [z]", "重做 [z]"],
+    "english": MENUS,
+}
+RACER_FILE = "download-race.cadworkbench.json"
 
 
 def problems(folder: Path) -> list[str]:
@@ -44,6 +52,18 @@ def problems(folder: Path) -> list[str]:
         found.append(f"page dialogs gave {custom.get('dialogs')}")
     if custom.get("replace") != REPLACE:
         found.append(f"saving over an existing file gave {custom.get('replace')}, expected {REPLACE}")
+    if custom.get("race") != RACE:
+        found.append(f"a file appearing under the new name during a save gave {custom.get('race')}, expected {RACE}")
+    try:
+        racer = (folder / RACER_FILE).read_text(encoding="utf-8")
+    except OSError as exc:
+        racer = f"unreadable: {exc}"
+    if racer != "RACER":
+        found.append(f"the file that appeared during the save was not kept: {racer[:80]!r}")
+    if custom.get("lostWrite") != LOST_WRITE:
+        found.append(f"losing the written file before the swap gave {custom.get('lostWrite')}, expected {LOST_WRITE}")
+    if custom.get("language") != LANGUAGE:
+        found.append(f"switching the language gave menus {custom.get('language')}, expected {LANGUAGE}")
     opened = custom.get("opened") or {}
     if opened.get("picked") != "download-Untitled.cadworkbench.json":
         found.append(f"Command-O did not hand the chosen file to the page: {opened}")
@@ -65,7 +85,8 @@ def main() -> int:
         print(
             "PASS native window: page loaded, WebGL canvas, menu bar, undo/redo by keys and menu, "
             "page dialogs, save and STEP export written to disk, an existing file kept when a save fails "
-            "and replaced when it succeeds, Command-O file chooser, window resize"
+            "and replaced when it succeeds, a file appearing under a new name kept, a lost write reported, "
+            "menus following the language, Command-O file chooser, window resize"
         )
     return 1 if found else 0
 

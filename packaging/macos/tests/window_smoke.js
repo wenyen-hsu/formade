@@ -14,7 +14,18 @@ const settled = async (undo, redo) => {
 };
 const key = (character, code, modifiers) => native({ cmd: "key", key: character, code, modifiers });
 const folder = await native({ cmd: "directory" });
-const result = { menus: (await native({ cmd: "menus" })).map((menu) => menu.title) };
+// The menu bar follows the workbench language; waits until its second menu carries the given title.
+const menuTitles = async (second) => {
+  const deadline = Date.now() + 5000;
+  let menus = await native({ cmd: "menus" });
+  while (Date.now() < deadline && menus[1].title !== second) {
+    await wait(100);
+    menus = await native({ cmd: "menus" });
+  }
+  return menus;
+};
+window.WorkbenchUI.setLocale("en");
+const result = { menus: (await menuTitles("File")).map((menu) => menu.title) };
 
 const box = document.querySelector('button[data-op="box"]');
 if (box) box.click();
@@ -67,6 +78,49 @@ result.replace = {
   keptAfterFailure: afterFailedSave.size === firstSave.size && afterFailedSave.modified === firstSave.modified,
   failures: failedSaves,
   replaced: secondSave.size > 0 && secondSave.modified > firstSave.modified,
+};
+
+// A save is stopped with the new file written but not yet in place, and the ground is changed under it.
+const saveFailures = async () => (await native({ cmd: "dialogs" }))
+  .filter((dialog) => dialog.kind === "save failed").map((dialog) => dialog.shown);
+const heldSave = async () => {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && !(await native({ cmd: "heldSave" }))) await wait(100);
+  return native({ cmd: "heldSave" });
+};
+// Another program puts a file under the newly chosen name: it must survive and the save must say so.
+await native({ cmd: "nextSaveName", name: "race.cadworkbench.json" });
+await native({ cmd: "holdNextSave" });
+await native({ cmd: "menu", path: ["File", "Save…"] });
+const raceHeld = await heldSave();
+const racerPlaced = await native({ cmd: "writeFile", name: "download-race.cadworkbench.json", text: "RACER" });
+await native({ cmd: "releaseSave" });
+await wait(500);
+const racer = await native({ cmd: "fileInfo", path: folder + "/download-race.cadworkbench.json" });
+result.race = { held: raceHeld, placed: racerPlaced, size: racer.size, reasons: (await saveFailures()).slice(1) };
+// The place the new file was written to goes away before the swap: the existing file must stay as it was.
+const beforeLostWrite = await savedInfo();
+await native({ cmd: "holdNextSave" });
+await native({ cmd: "menu", path: ["File", "Save…"] });
+const lostHeld = await heldSave();
+await native({ cmd: "dropHeldStaging" });
+await native({ cmd: "releaseSave" });
+await wait(500);
+const afterLostWrite = await savedInfo();
+result.lostWrite = {
+  held: lostHeld,
+  kept: afterLostWrite.size === beforeLostWrite.size && afterLostWrite.modified === beforeLostWrite.modified,
+  reasons: (await saveFailures()).slice(2),
+};
+
+// Switching the workbench language switches the menu bar with it, and back.
+window.WorkbenchUI.setLocale("zh-TW");
+const chineseMenus = await menuTitles("檔案");
+window.WorkbenchUI.setLocale("en");
+result.language = {
+  chinese: chineseMenus.map((menu) => menu.title),
+  edit: chineseMenus[2].items.slice(0, 2),
+  english: (await menuTitles("File")).map((menu) => menu.title),
 };
 
 // Command-O opens the file chooser; the self-test answers it with the document saved a moment ago.
