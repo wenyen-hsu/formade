@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-15
+
+### Added
+
+- The macOS app's menu bar, its alerts and the text shown while it starts now follow the workbench language (English or Traditional Chinese). They switch as soon as the language is changed in the workbench, and use the saved language from the start on the next launch. Panels that macOS itself provides, such as the save and open dialogs, keep following the system language.
+
+### Changed
+
+- When saving or exporting fails, the alert now says what went wrong in plain words: the disk is full, the folder is no longer available, there is no permission to write there, or a file with the same name appeared during the save. Before, it showed the system's error code (`NSURLErrorDomain error -999`).
+- The window check in `validate_bundle.sh` also stops a save between writing and putting the file in place, twice: once a file is put under the newly chosen name, which must survive, and once the written file is removed, where the existing file must stay unchanged. It also switches the language and checks that the menu bar follows.
+- The released disk image now carries a notarization ticket on the app inside it as well as on the disk image, so the app can be verified without a network connection wherever it is copied from.
+
 ## [0.2.1] - 2026-12-14
 
 ### Fixed

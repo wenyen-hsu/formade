@@ -4,7 +4,7 @@ import Foundation
 import UniformTypeIdentifiers
 import WebKit
 
-final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
+final class ModelingToolLauncher: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var backend: Process?
     private var outputPipe: Pipe?
     private var readinessFile: URL?
@@ -34,6 +34,11 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
     private var selfTestPromptAnswers: [String] = []
     private var selfTestRefuseNextConfirm = false
     private var selfTestFailNextSave = false
+    private var selfTestHoldNextSave = false
+    private var selfTestHeldSave: PendingSave?
+    private var selfTestNextSaveName: String?
+    /// The workbench language, "en" or "zh-TW". The page reports it when it loads and whenever it is changed there.
+    private var locale = "en"
     private var selfTestStarted = false
     private var selfTestPasteboard: [[NSPasteboard.PasteboardType: Data]] = []
     private let selfTestDirectory: URL? = ProcessInfo.processInfo.environment["FORMADE_UI_SELFTEST"]
@@ -41,6 +46,7 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        locale = storedLocale()
         installMenu()
         showWindow()
         startBackend(openWhenReady: true)
@@ -79,6 +85,75 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         }
     }
 
+    private static let strings: [String: (en: String, zh: String)] = [
+        "menu.file": ("File", "檔案"), "menu.edit": ("Edit", "編輯"), "menu.view": ("View", "顯示方式"),
+        "menu.window": ("Window", "視窗"), "menu.help": ("Help", "輔助說明"),
+        "app.about": ("About Formade", "關於 Formade"), "app.hide": ("Hide Formade", "隱藏 Formade"),
+        "app.hideOthers": ("Hide Others", "隱藏其他"), "app.showAll": ("Show All", "顯示全部"),
+        "app.quit": ("Quit Formade", "結束 Formade"),
+        "file.open": ("Open…", "開啟…"), "file.openStep": ("Open STEP…", "開啟 STEP…"),
+        "file.importMesh": ("Import Mesh…", "插入網格…"), "file.save": ("Save…", "儲存…"),
+        "file.exportStep": ("Export STEP…", "匯出 STEP…"), "file.exportStl": ("Export STL", "匯出 STL"),
+        "file.exportUsd": ("Export USD", "匯出 USD"),
+        "edit.undo": ("Undo", "復原"), "edit.redo": ("Redo", "重做"), "edit.cut": ("Cut", "剪下"),
+        "edit.copy": ("Copy", "拷貝"), "edit.paste": ("Paste", "貼上"), "edit.selectAll": ("Select All", "全選"),
+        "view.reload": ("Reload", "重新載入"), "view.actualSize": ("Actual Size", "實際大小"),
+        "view.zoomIn": ("Zoom In", "放大"), "view.zoomOut": ("Zoom Out", "縮小"),
+        "view.enterFullScreen": ("Enter Full Screen", "進入全螢幕"), "view.exitFullScreen": ("Exit Full Screen", "離開全螢幕"),
+        "view.openInBrowser": ("Open in Browser", "在瀏覽器中開啟"),
+        "window.minimize": ("Minimize", "縮到最小"), "window.zoom": ("Zoom", "縮放"), "window.close": ("Close", "關閉"),
+        "help.help": ("Formade Help", "Formade 輔助說明"), "help.showLog": ("Show Log in Finder", "在 Finder 中顯示記錄檔"),
+        "button.ok": ("OK", "好"), "button.cancel": ("Cancel", "取消"),
+        "start.starting": ("Starting Formade…", "正在啟動 Formade…"),
+        "start.loadFailed": ("Formade could not load its window. Use View > Reload, or View > Open in Browser.",
+                             "Formade 無法載入視窗。請用「顯示方式 > 重新載入」或「顯示方式 > 在瀏覽器中開啟」。"),
+        "start.failed": ("Formade could not start", "Formade 無法啟動"),
+        "start.log": ("Log", "記錄檔"),
+        "start.noResources": ("The application resource folder is missing.", "找不到 App 的資源檔案夾。"),
+        "start.noBackend": ("The bundled ModelingBackend executable is missing.", "找不到 App 內建的 ModelingBackend 執行檔。"),
+        "start.exitedEarly": ("The backend exited before it became ready.", "後端在就緒之前就結束了。"),
+        "start.stopped": ("The backend stopped unexpectedly. Click the app in the Dock to restart it.",
+                          "後端意外停止。請按 Dock 上的 App 圖像重新啟動。"),
+        "start.couldNotRun": ("Could not start the bundled backend:", "無法啟動內建的後端："),
+        "start.badReadiness": ("The backend wrote an invalid readiness file:", "後端寫出的就緒檔案無效："),
+        "start.timeout": ("The backend did not become ready in time.", "後端沒有在時限內就緒。"),
+        "save.failed": ("The file could not be saved", "無法儲存檔案"),
+        "save.existingKept": ("The existing file with that name was left as it was.", "原本同名的檔案沒有被更動。"),
+        "save.folderGone": ("The folder is no longer available. A drive may have been disconnected.",
+                            "找不到目的檔案夾，磁碟可能已中斷連線。"),
+        "save.nameTaken": ("A file with that name appeared while saving. It was not replaced; save again under another name.",
+                           "儲存期間出現了同名的檔案。該檔案沒有被取代，請用其他檔名再存一次。"),
+        "save.noPermission": ("You do not have permission to write in that folder.", "你沒有在該檔案夾寫入的權限。"),
+        "save.diskFull": ("The disk is full or almost full. Free some space and save again.",
+                          "磁碟已滿或即將用完。請清出空間後再存一次。"),
+        "save.unknown": ("The file could not be written. The disk may be full, read-only or disconnected.",
+                         "無法寫入檔案。磁碟可能已滿、唯讀或已中斷連線。"),
+    ]
+
+    private func t(_ key: String) -> String {
+        guard let pair = Self.strings[key] else { return key }
+        return locale == "zh-TW" ? pair.zh : pair.en
+    }
+
+    /// The language to use before the page has loaded: the saved choice, or else the same guess the page makes.
+    private func storedLocale() -> String {
+        let file = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Formade/preferences.json")
+        if let data = try? Data(contentsOf: file),
+           let saved = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["locale"] as? String,
+           saved == "en" || saved == "zh-TW" {
+            return saved
+        }
+        return (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("zh") ? "zh-TW" : "en"
+    }
+
+    private func setLocale(_ value: String) {
+        guard value == "en" || value == "zh-TW", value != locale else { return }
+        locale = value
+        installMenu()
+        if spinner?.superview?.isHidden == false, !startupFailed { statusLabel?.stringValue = t("start.starting") }
+    }
+
     private func installMenu() {
         let menu = NSMenu()
         func submenu(_ title: String, _ build: (NSMenu) -> Void) {
@@ -97,54 +172,55 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
             return item
         }
         submenu("Formade") { sub in
-            add(sub, "About Formade", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
+            add(sub, t("app.about"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
             sub.addItem(.separator())
-            add(sub, "Hide Formade", #selector(NSApplication.hide(_:)), "h")
-            add(sub, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
-            add(sub, "Show All", #selector(NSApplication.unhideAllApplications(_:)), "")
+            add(sub, t("app.hide"), #selector(NSApplication.hide(_:)), "h")
+            add(sub, t("app.hideOthers"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+            add(sub, t("app.showAll"), #selector(NSApplication.unhideAllApplications(_:)), "")
             sub.addItem(.separator())
-            add(sub, "Quit Formade", #selector(NSApplication.terminate(_:)), "q")
+            add(sub, t("app.quit"), #selector(NSApplication.terminate(_:)), "q")
         }
-        submenu("File") { sub in
-            add(sub, "Open…", #selector(pageCommand(_:)), "o", target: self).representedObject = "open-document"
-            add(sub, "Open STEP…", #selector(pageCommand(_:)), "o", [.command, .shift], target: self).representedObject = "open-step"
-            add(sub, "Import Mesh…", #selector(pageCommand(_:)), "", target: self).representedObject = "insert-mesh"
+        submenu(t("menu.file")) { sub in
+            add(sub, t("file.open"), #selector(pageCommand(_:)), "o", target: self).representedObject = "open-document"
+            add(sub, t("file.openStep"), #selector(pageCommand(_:)), "o", [.command, .shift], target: self).representedObject = "open-step"
+            add(sub, t("file.importMesh"), #selector(pageCommand(_:)), "", target: self).representedObject = "insert-mesh"
             sub.addItem(.separator())
-            add(sub, "Save…", #selector(pageCommand(_:)), "s", target: self).representedObject = "save-document"
+            add(sub, t("file.save"), #selector(pageCommand(_:)), "s", target: self).representedObject = "save-document"
             sub.addItem(.separator())
-            add(sub, "Export STEP…", #selector(pageCommand(_:)), "e", [.command, .shift], target: self).representedObject = "export-step"
-            add(sub, "Export STL", #selector(pageCommand(_:)), "", target: self).representedObject = "export-stl"
-            add(sub, "Export USD", #selector(pageCommand(_:)), "", target: self).representedObject = "export-usd"
+            add(sub, t("file.exportStep"), #selector(pageCommand(_:)), "e", [.command, .shift], target: self).representedObject = "export-step"
+            add(sub, t("file.exportStl"), #selector(pageCommand(_:)), "", target: self).representedObject = "export-stl"
+            add(sub, t("file.exportUsd"), #selector(pageCommand(_:)), "", target: self).representedObject = "export-usd"
         }
-        submenu("Edit") { sub in
-            add(sub, "Undo", #selector(pageCommand(_:)), "z", target: self).representedObject = "undo"
-            add(sub, "Redo", #selector(pageCommand(_:)), "z", [.command, .shift], target: self).representedObject = "redo"
+        submenu(t("menu.edit")) { sub in
+            add(sub, t("edit.undo"), #selector(pageCommand(_:)), "z", target: self).representedObject = "undo"
+            add(sub, t("edit.redo"), #selector(pageCommand(_:)), "z", [.command, .shift], target: self).representedObject = "redo"
             sub.addItem(.separator())
-            add(sub, "Cut", #selector(NSText.cut(_:)), "x")
-            add(sub, "Copy", #selector(NSText.copy(_:)), "c")
-            add(sub, "Paste", #selector(NSText.paste(_:)), "v")
-            add(sub, "Select All", #selector(NSText.selectAll(_:)), "a")
+            add(sub, t("edit.cut"), #selector(NSText.cut(_:)), "x")
+            add(sub, t("edit.copy"), #selector(NSText.copy(_:)), "c")
+            add(sub, t("edit.paste"), #selector(NSText.paste(_:)), "v")
+            add(sub, t("edit.selectAll"), #selector(NSText.selectAll(_:)), "a")
         }
-        submenu("View") { sub in
-            add(sub, "Reload", #selector(reloadPage(_:)), "r", target: self)
+        submenu(t("menu.view")) { sub in
+            add(sub, t("view.reload"), #selector(reloadPage(_:)), "r", target: self)
             sub.addItem(.separator())
-            add(sub, "Actual Size", #selector(zoomReset(_:)), "0", target: self)
-            add(sub, "Zoom In", #selector(zoomIn(_:)), "+", target: self)
-            add(sub, "Zoom Out", #selector(zoomOut(_:)), "-", target: self)
+            add(sub, t("view.actualSize"), #selector(zoomReset(_:)), "0", target: self)
+            add(sub, t("view.zoomIn"), #selector(zoomIn(_:)), "+", target: self)
+            add(sub, t("view.zoomOut"), #selector(zoomOut(_:)), "-", target: self)
             sub.addItem(.separator())
-            add(sub, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+            // Its own action, so the title stays in the workbench language; AppKit renames a plain toggleFullScreen item itself.
+            add(sub, t("view.enterFullScreen"), #selector(toggleFullScreen(_:)), "f", [.command, .control], target: self)
             sub.addItem(.separator())
-            add(sub, "Open in Browser", #selector(openInBrowser(_:)), "b", [.command, .option], target: self)
+            add(sub, t("view.openInBrowser"), #selector(openInBrowser(_:)), "b", [.command, .option], target: self)
         }
-        submenu("Window") { sub in
-            add(sub, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
-            add(sub, "Zoom", #selector(NSWindow.performZoom(_:)), "")
-            add(sub, "Close", #selector(NSWindow.performClose(_:)), "w")
+        submenu(t("menu.window")) { sub in
+            add(sub, t("window.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m")
+            add(sub, t("window.zoom"), #selector(NSWindow.performZoom(_:)), "")
+            add(sub, t("window.close"), #selector(NSWindow.performClose(_:)), "w")
             NSApp.windowsMenu = sub
         }
-        submenu("Help") { sub in
-            add(sub, "Formade Help", #selector(openHelp(_:)), "?", target: self)
-            add(sub, "Show Log in Finder", #selector(showLog(_:)), "", target: self)
+        submenu(t("menu.help")) { sub in
+            add(sub, t("help.help"), #selector(openHelp(_:)), "?", target: self)
+            add(sub, t("help.showLog"), #selector(showLog(_:)), "", target: self)
             NSApp.helpMenu = sub
         }
         NSApp.mainMenu = menu
@@ -178,6 +254,13 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
     }
 
+    @objc private func toggleFullScreen(_ sender: Any?) { window?.toggleFullScreen(sender) }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleFullScreen(_:)) {
+            item.title = t(window?.styleMask.contains(.fullScreen) == true ? "view.exitFullScreen" : "view.enterFullScreen")
+        }
+        return true
+    }
     @objc private func reloadPage(_ sender: Any?) { webView?.reload() }
     @objc private func zoomReset(_ sender: Any?) { webView?.pageZoom = 1 }
     @objc private func zoomIn(_ sender: Any?) { if let webView { webView.pageZoom = min(webView.pageZoom * 1.1, 3) } }
@@ -198,6 +281,15 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         let configuration = WKWebViewConfiguration()
         // The backend picks a new port every launch, so nothing the page stores would be found again anyway.
         configuration.websiteDataStore = .nonPersistent()
+        // The page tells the launcher its language, at load and on every change, so the menus and alerts follow it.
+        let reportLocale = """
+        (() => { const send = () => { try { const value = window.WorkbenchUI && window.WorkbenchUI.getLocale();
+          if (value) window.webkit.messageHandlers.formadeLocale.postMessage(value); } catch (_) {} };
+          window.addEventListener("workbench:languagechange", send); send(); })();
+        """
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: reportLocale, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "formadeLocale")
         if selfTestDirectory != nil {
             let capture = "window.__formadeErrors = []; window.addEventListener('error', e => window.__formadeErrors.push(String(e.message || e)));"
             configuration.userContentController.addUserScript(
@@ -230,7 +322,7 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         indicator.controlSize = .regular
         indicator.appearance = NSAppearance(named: .darkAqua)
         indicator.startAnimation(nil)
-        let label = NSTextField(labelWithString: "Starting Formade…")
+        let label = NSTextField(labelWithString: t("start.starting"))
         label.textColor = NSColor(white: 0.85, alpha: 1)
         label.font = .systemFont(ofSize: 13)
         let stack = NSStackView(views: [indicator, label])
@@ -312,12 +404,12 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         backendOutput = ""
 
         guard let resources = Bundle.main.resourceURL else {
-            showFailure("The application resource folder is missing.")
+            showFailure(t("start.noResources"))
             return
         }
         let executable = resources.appendingPathComponent("Backend/ModelingBackend")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            showFailure("The bundled ModelingBackend executable is missing.")
+            showFailure(t("start.noBackend"))
             return
         }
 
@@ -351,9 +443,9 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
                 guard let self, !self.isStopping else { return }
                 self.record("Backend exited with status \(process.terminationStatus).\n")
                 if self.appURL == nil && !self.startupFailed {
-                    self.showFailure("The backend exited before it became ready.")
+                    self.showFailure(self.t("start.exitedEarly"))
                 } else if self.appURL != nil {
-                    self.showFailure("The backend stopped unexpectedly. Click the app in the Dock to restart it.")
+                    self.showFailure(self.t("start.stopped"))
                 }
             }
         }
@@ -365,7 +457,7 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
             record("Started backend process \(process.processIdentifier).\n")
             pollForReadiness()
         } catch {
-            showFailure("Could not start the bundled backend: \(error.localizedDescription)")
+            showFailure("\(t("start.couldNotRun")) \(error.localizedDescription)")
         }
     }
 
@@ -389,16 +481,16 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
                 }
                 return
             } catch {
-                showFailure("The backend wrote an invalid readiness file: \(error.localizedDescription)")
+                showFailure("\(t("start.badReadiness")) \(error.localizedDescription)")
                 return
             }
         }
         if !process.isRunning {
-            showFailure("The backend exited before it became ready.")
+            showFailure(self.t("start.exitedEarly"))
             return
         }
         if let startTime, Date().timeIntervalSince(startTime) > startupTimeout {
-            showFailure("The backend did not become ready within \(Int(startupTimeout)) seconds.")
+            showFailure(t("start.timeout"))
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -427,9 +519,9 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Formade could not start"
-        alert.informativeText = "\(reason)\n\nLog: \(logFileURL.path)\n\n\(backendOutput.suffix(6000))"
-        alert.addButton(withTitle: "OK")
+        alert.messageText = t("start.failed")
+        alert.informativeText = "\(reason)\n\n\(t("start.log")): \(logFileURL.path)\n\n\(backendOutput.suffix(6000))"
+        alert.addButton(withTitle: t("button.ok"))
         alert.runModal()
     }
 
@@ -484,6 +576,11 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate {
 extension ModelingToolLauncher: WKScriptMessageHandlerWithReply {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
+        if message.name == "formadeLocale" {
+            if let value = message.body as? String { setLocale(value) }
+            replyHandler(nil, nil)
+            return
+        }
         guard selfTestDirectory != nil, let body = message.body as? [String: Any],
               let command = body["cmd"] as? String, let window, let webView else {
             replyHandler(nil, "unsupported self-test message")
@@ -596,6 +693,27 @@ extension ModelingToolLauncher: WKScriptMessageHandlerWithReply {
         case "failNextSave":
             selfTestFailNextSave = true
             replyHandler(true, nil)
+        case "holdNextSave":
+            selfTestHoldNextSave = true
+            replyHandler(true, nil)
+        case "heldSave":
+            replyHandler(selfTestHeldSave != nil, nil)
+        case "dropHeldStaging":
+            // As if the place the new file was written to went away before it could be moved into place.
+            if let held = selfTestHeldSave { try? FileManager.default.removeItem(at: held.staging) }
+            replyHandler(selfTestHeldSave != nil, nil)
+        case "releaseSave":
+            let held = selfTestHeldSave
+            selfTestHeldSave = nil
+            if let held { finishSave(held) }
+            replyHandler(held != nil, nil)
+        case "nextSaveName":
+            selfTestNextSaveName = (body["name"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent }
+            replyHandler(true, nil)
+        case "writeFile":
+            // Only inside the self-test folder.
+            let target = selfTestDirectory!.appendingPathComponent(URL(fileURLWithPath: body["name"] as? String ?? "").lastPathComponent)
+            replyHandler((try? Data((body["text"] as? String ?? "").utf8).write(to: target, options: .withoutOverwriting)) != nil, nil)
         case "fileInfo":
             let attributes = try? FileManager.default.attributesOfItem(atPath: body["path"] as? String ?? "")
             let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
@@ -670,7 +788,7 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         record("Page load failed: \(error.localizedDescription)\n")
-        statusLabel?.stringValue = "Formade could not load its window. Use View > Reload, or View > Open in Browser."
+        statusLabel?.stringValue = t("start.loadFailed")
         spinner?.stopAnimation(nil)
     }
 
@@ -708,7 +826,11 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
                   completionHandler: @escaping (URL?) -> Void) {
-        let name = suggestedFilename.isEmpty ? "Formade export" : suggestedFilename
+        var name = suggestedFilename.isEmpty ? "Formade export" : suggestedFilename
+        if let forced = selfTestNextSaveName {
+            name = forced
+            selfTestNextSaveName = nil
+        }
         if let selfTestDirectory, !selfTestRealPanels {
             completionHandler(beginSave(download, to: selfTestDirectory.appendingPathComponent("download-" + name)))
             return
@@ -766,6 +888,17 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let save = pendingSaves.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        if selfTestHoldNextSave {
+            // The self-test stops here, with the new file written but not yet in place, to change things
+            // underneath the save before it lets it go on.
+            selfTestHoldNextSave = false
+            selfTestHeldSave = save
+            return
+        }
+        finishSave(save)
+    }
+
+    private func finishSave(_ save: PendingSave) {
         defer { discardStaging(save) }
         let manager = FileManager.default
         do {
@@ -777,25 +910,48 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
             }
             record("Saved \(save.target.lastPathComponent).\n")
         } catch {
-            saveFailed(error)
+            saveFailed(error, save)
         }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        if let save = pendingSaves.removeValue(forKey: ObjectIdentifier(download)) { discardStaging(save) }
-        saveFailed(error)
+        let save = pendingSaves.removeValue(forKey: ObjectIdentifier(download))
+        // Looked at before the partial file is removed, while a full disk still shows as full.
+        let reason = saveFailureReason(error, save)
+        if let save { discardStaging(save) }
+        saveFailed(error, save, reason)
     }
 
-    private func saveFailed(_ error: Error) {
-        record("Saving a file failed: \(error.localizedDescription)\n")
+    /// Why a save failed, in words a person can act on. The error WebKit hands over for a failed write says
+    /// only that the download was cancelled, so the destination is looked at instead.
+    private func saveFailureReason(_ error: Error, _ save: PendingSave?) -> String {
+        let manager = FileManager.default
+        if let save {
+            let folder = save.target.deletingLastPathComponent()
+            var isDirectory: ObjCBool = false
+            if !manager.fileExists(atPath: folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue { return "save.folderGone" }
+            if !save.replacesExisting, manager.fileExists(atPath: save.target.path) { return "save.nameTaken" }
+            if !manager.isWritableFile(atPath: folder.path) { return "save.noPermission" }
+            if let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity,
+               free < 1_048_576 {
+                return "save.diskFull"
+            }
+        }
+        return "save.unknown"
+    }
+
+    private func saveFailed(_ error: Error, _ save: PendingSave?, _ known: String? = nil) {
+        let reason = known ?? saveFailureReason(error, save)
+        record("Saving a file failed (\(reason)): \(error.localizedDescription)\n")
         if selfTestDirectory != nil {
-            selfTestDialogs.append(["kind": "save failed", "message": error.localizedDescription, "shown": ""])
+            selfTestDialogs.append(["kind": "save failed", "message": t(reason), "shown": reason])
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "The file could not be saved"
-        alert.informativeText = error.localizedDescription + "\n\nAn existing file with that name was left as it was."
+        alert.messageText = t("save.failed")
+        alert.informativeText = t(reason) + (save?.replacesExisting == true ? "\n\n" + t("save.existingKept") : "")
+        alert.addButton(withTitle: t("button.ok"))
         alert.runModal()
     }
 
@@ -848,6 +1004,8 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
         alert.messageText = "Formade"
         alert.informativeText = message
         buttons.forEach { alert.addButton(withTitle: $0) }
+        // AppKit gives Escape to a button titled "Cancel" only; the second button cancels in every language.
+        if alert.buttons.count > 1 { alert.buttons[1].keyEquivalent = "\u{1b}" }
         alert.accessoryView = field
         let finish: (NSApplication.ModalResponse) -> Void = { completion($0 == .alertFirstButtonReturn) }
         if let window {
@@ -866,19 +1024,19 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        pageAlert(message, buttons: ["OK"]) { _ in completionHandler() }
+        pageAlert(message, buttons: [t("button.ok")]) { _ in completionHandler() }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        pageAlert(message, buttons: ["OK", "Cancel"], completion: completionHandler)
+        pageAlert(message, buttons: [t("button.ok"), t("button.cancel")], completion: completionHandler)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
         field.stringValue = defaultText ?? ""
-        pageAlert(prompt, buttons: ["OK", "Cancel"], field: field) { accepted in
+        pageAlert(prompt, buttons: [t("button.ok"), t("button.cancel")], field: field) { accepted in
             completionHandler(accepted ? field.stringValue : nil)
         }
     }
