@@ -113,9 +113,24 @@ result.lostWrite = {
   reasons: (await saveFailures()).slice(2),
 };
 
+// A save that fails with next to no room left on the disk says the disk is full.
+const beforeFullDisk = await savedInfo();
+await native({ cmd: "pretendFreeSpace", bytes: 4096 });
+await native({ cmd: "failNextSave" });
+await native({ cmd: "menu", path: ["File", "Save…"] });
+await wait(2500);
+const afterFullDisk = await savedInfo();
+result.fullDisk = {
+  kept: afterFullDisk.size === beforeFullDisk.size && afterFullDisk.modified === beforeFullDisk.modified,
+  reasons: (await saveFailures()).slice(3),
+};
+
 // Switching the workbench language switches the menu bar with it, and back.
 window.WorkbenchUI.setLocale("zh-TW");
 const chineseMenus = await menuTitles("檔案");
+// With the buttons in Chinese, Escape still cancels a confirm sheet.
+await native({ cmd: "escapeNextConfirm" });
+result.escape = { cancelled: window.confirm("escape") === false };
 window.WorkbenchUI.setLocale("en");
 result.language = {
   chinese: chineseMenus.map((menu) => menu.title),

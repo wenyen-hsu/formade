@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The window check in `validate_bundle.sh` also fails a save with next to no room left and expects the alert to name the full disk, and presses Escape on a confirm sheet while the buttons are in Chinese and expects it to cancel.
+- A window self-test run writes its launcher log into its own results folder instead of `~/Library/Logs/Formade/launcher.log`.
+
 ## [0.2.2] - 2026-12-15
 
 ### Added

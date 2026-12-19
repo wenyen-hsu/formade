@@ -17,6 +17,7 @@ LANGUAGE = {
     "edit": ["復原 [z]", "重做 [z]"],
     "english": MENUS,
 }
+FULL_DISK = {"kept": True, "reasons": ["save.diskFull"]}
 RACER_FILE = "download-race.cadworkbench.json"
 
 
@@ -62,6 +63,16 @@ def problems(folder: Path) -> list[str]:
         found.append(f"the file that appeared during the save was not kept: {racer[:80]!r}")
     if custom.get("lostWrite") != LOST_WRITE:
         found.append(f"losing the written file before the swap gave {custom.get('lostWrite')}, expected {LOST_WRITE}")
+    if custom.get("fullDisk") != FULL_DISK:
+        found.append(f"a save failing on a full disk gave {custom.get('fullDisk')}, expected {FULL_DISK}")
+    if custom.get("escape") != {"cancelled": True}:
+        found.append(f"Escape on a confirm sheet with Chinese buttons gave {custom.get('escape')}")
+    try:
+        log = (folder / "launcher.log").read_text(encoding="utf-8")
+    except OSError as exc:
+        log = f"unreadable: {exc}"
+    if "Saved download-Untitled.cadworkbench.json" not in log:
+        found.append(f"the self-test's own launcher.log does not record the save: {log[-120:]!r}")
     if custom.get("language") != LANGUAGE:
         found.append(f"switching the language gave menus {custom.get('language')}, expected {LANGUAGE}")
     opened = custom.get("opened") or {}
@@ -86,6 +97,7 @@ def main() -> int:
             "PASS native window: page loaded, WebGL canvas, menu bar, undo/redo by keys and menu, "
             "page dialogs, save and STEP export written to disk, an existing file kept when a save fails "
             "and replaced when it succeeds, a file appearing under a new name kept, a lost write reported, "
+            "a full disk named, Escape cancelling in Chinese, the log kept with the results, "
             "menus following the language, Command-O file chooser, window resize"
         )
     return 1 if found else 0
