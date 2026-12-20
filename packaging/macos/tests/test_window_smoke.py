@@ -22,6 +22,8 @@ GOOD = {
         "replace": {"saved": True, "keptAfterFailure": True, "failures": 1, "replaced": True},
         "race": {"held": True, "placed": True, "size": 5, "reasons": ["save.nameTaken"]},
         "lostWrite": {"held": True, "kept": True, "reasons": ["save.unknown"]},
+        "fullDisk": {"kept": True, "reasons": ["save.diskFull"]},
+        "escape": {"cancelled": True},
         "language": {"chinese": ["Formade", "檔案", "編輯", "顯示方式", "視窗", "輔助說明"],
                      "edit": ["復原 [z]", "重做 [z]"],
                      "english": ["Formade", "File", "Edit", "View", "Window", "Help"]},
@@ -31,12 +33,15 @@ GOOD = {
 
 
 class WindowSmokeCheckTests(unittest.TestCase):
-    def problems(self, result: dict, files: tuple[str, ...] = FILES, racer: str | None = "RACER") -> list[str]:
+    def problems(self, result: dict, files: tuple[str, ...] = FILES, racer: str | None = "RACER",
+                 log: str | None = "Saved download-Untitled.cadworkbench.json.\n") -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
             for name in files:
                 (folder / name).write_text("data", encoding="utf-8")
+            if log is not None:
+                (folder / "launcher.log").write_text(log, encoding="utf-8")
             if racer is not None:
                 (folder / "download-race.cadworkbench.json").write_text(racer, encoding="utf-8")
             return check_window_smoke.problems(folder)
@@ -61,6 +66,8 @@ class WindowSmokeCheckTests(unittest.TestCase):
             "replace": {"saved": True, "keptAfterFailure": False, "failures": 1, "replaced": True},
             "race": {"held": True, "placed": True, "size": 900, "reasons": []},
             "lostWrite": {"held": True, "kept": False, "reasons": ["save.unknown"]},
+            "fullDisk": {"kept": True, "reasons": ["save.unknown"]},
+            "escape": {"cancelled": False},
             "language": {"chinese": ["Formade", "File", "Edit", "View", "Window", "Help"], "edit": [], "english": []},
             "opened": {"picked": None},
             "resized": {"window": 1440, "canvas": 1192},
@@ -74,6 +81,10 @@ class WindowSmokeCheckTests(unittest.TestCase):
     def test_overwritten_racer_file_is_reported(self):
         self.assertEqual(len(self.problems(GOOD, racer="{}")), 1)
         self.assertEqual(len(self.problems(GOOD, racer=None)), 1)
+
+    def test_log_outside_the_results_is_reported(self):
+        self.assertEqual(len(self.problems(GOOD, log=None)), 1)
+        self.assertEqual(len(self.problems(GOOD, log="Formade started.\n")), 1)
 
     def test_missing_result_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

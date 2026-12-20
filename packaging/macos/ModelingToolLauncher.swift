@@ -33,6 +33,8 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate, NSMenuItemVal
     private var selfTestDialogs: [[String: String]] = []
     private var selfTestPromptAnswers: [String] = []
     private var selfTestRefuseNextConfirm = false
+    private var selfTestEscapeNextConfirm = false
+    private var selfTestFreeSpace: Int?
     private var selfTestFailNextSave = false
     private var selfTestHoldNextSave = false
     private var selfTestHeldSave: PendingSave?
@@ -526,7 +528,9 @@ final class ModelingToolLauncher: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     private var logFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        // A self-test run keeps its log with its other results, out of the person's own log.
+        if let selfTestDirectory { return selfTestDirectory.appendingPathComponent("launcher.log") }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/Formade/launcher.log")
     }
 
@@ -689,6 +693,14 @@ extension ModelingToolLauncher: WKScriptMessageHandlerWithReply {
             replyHandler(true, nil)
         case "refuseNextConfirm":
             selfTestRefuseNextConfirm = true
+            replyHandler(true, nil)
+        case "escapeNextConfirm":
+            // The next confirm is shown as a real sheet and answered with the Escape key.
+            selfTestEscapeNextConfirm = true
+            replyHandler(true, nil)
+        case "pretendFreeSpace":
+            // The next failed save is judged as if the disk had this many bytes left.
+            selfTestFreeSpace = body["bytes"] as? Int
             replyHandler(true, nil)
         case "failNextSave":
             selfTestFailNextSave = true
@@ -926,13 +938,15 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
     /// only that the download was cancelled, so the destination is looked at instead.
     private func saveFailureReason(_ error: Error, _ save: PendingSave?) -> String {
         let manager = FileManager.default
+        let pretendedFree = selfTestFreeSpace
+        selfTestFreeSpace = nil
         if let save {
             let folder = save.target.deletingLastPathComponent()
             var isDirectory: ObjCBool = false
             if !manager.fileExists(atPath: folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue { return "save.folderGone" }
             if !save.replacesExisting, manager.fileExists(atPath: save.target.path) { return "save.nameTaken" }
             if !manager.isWritableFile(atPath: folder.path) { return "save.noPermission" }
-            if let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity,
+            if let free = pretendedFree ?? (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity,
                free < 1_048_576 {
                 return "save.diskFull"
             }
@@ -989,13 +1003,18 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
     private func pageAlert(_ message: String, buttons: [String], field: NSTextField? = nil,
                            completion: @escaping (Bool) -> Void) {
         var selfTestRefuses = false
+        var selfTestEscapes = false
         if selfTestDirectory != nil {
             let kind = field != nil ? "prompt" : (buttons.count == 1 ? "alert" : "confirm")
-            selfTestDialogs.append(["kind": kind, "message": message, "shown": selfTestRealPanels ? "sheet" : "skipped"])
+            selfTestEscapes = kind == "confirm" && selfTestEscapeNextConfirm
+            selfTestDialogs.append(["kind": kind, "message": message, "shown": selfTestRealPanels || selfTestEscapes ? "sheet" : "skipped"])
             if let field, !selfTestPromptAnswers.isEmpty { field.stringValue = selfTestPromptAnswers.removeFirst() }
             selfTestRefuses = kind == "confirm" && selfTestRefuseNextConfirm
-            if kind == "confirm" { selfTestRefuseNextConfirm = false }
-            if !selfTestRealPanels {
+            if kind == "confirm" {
+                selfTestRefuseNextConfirm = false
+                selfTestEscapeNextConfirm = false
+            }
+            if !selfTestRealPanels && !selfTestEscapes {
                 completion(!selfTestRefuses)
                 return
             }
@@ -1014,7 +1033,19 @@ extension ModelingToolLauncher: WKNavigationDelegate, WKUIDelegate, WKDownloadDe
             if selfTestDirectory != nil {
                 // Press the sheet's own button, the way a person would, once it is on screen.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                    alert.buttons[selfTestRefuses && alert.buttons.count > 1 ? 1 : 0].performClick(nil)
+                    guard selfTestEscapes else {
+                        alert.buttons[selfTestRefuses && alert.buttons.count > 1 ? 1 : 0].performClick(nil)
+                        return
+                    }
+                    let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: alert.window.windowNumber, context: nil,
+                                                  characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                  isARepeat: false, keyCode: 53)
+                    // A sheet in which nothing takes Escape is accepted instead, which the self-test reports.
+                    if escape.map({ alert.window.performKeyEquivalent(with: $0) }) != true {
+                        window.endSheet(alert.window, returnCode: .alertFirstButtonReturn)
+                    }
                 }
             }
         } else {
